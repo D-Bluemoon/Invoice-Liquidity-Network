@@ -113,14 +113,15 @@ export function deriveAuctionRateState(
     readNumber(record, 'startDiscountBps', 'start_discount_bps') ??
     readNumber(record, 'discountRate', 'discount_bps') ??
     0;
-  const maxDiscountBps =
-    readNumber(record, 'maxDiscountBps', 'max_discount_bps') ?? startDiscountBps;
+  const maxDiscountBps = Math.max(
+    startDiscountBps,
+    readNumber(record, 'maxDiscountBps', 'max_discount_bps') ?? startDiscountBps
+  );
   const auctionStepBps = readNumber(record, 'auctionStepBps', 'auction_step_bps') ?? 0;
   const stepIntervalSeconds =
     readNumber(record, 'stepIntervalSeconds', 'step_interval_seconds') ?? 0;
   const submittedAt =
     readNumber(record, 'submittedAt', 'submitted_at', 'createdAt', 'created_at') ?? 0;
-  const dueDate = readNumber(record, 'dueDate', 'due_date');
   const contractDiscount =
     readNumber(record, 'currentDiscountBps', 'current_discount_bps') ??
     readNumber(record, 'currentDiscount', 'current_discount');
@@ -137,7 +138,10 @@ export function deriveAuctionRateState(
   const computedDiscount = hasAuction
     ? Math.min(startDiscountBps + elapsedSteps * auctionStepBps, maxDiscountBps)
     : startDiscountBps;
-  const currentDiscountBps = Math.min(contractDiscount ?? computedDiscount, maxDiscountBps);
+  const currentDiscountBps = Math.max(
+    startDiscountBps,
+    Math.min(contractDiscount ?? computedDiscount, maxDiscountBps)
+  );
   const currentStepStartedAt = hasAuction ? submittedAt + elapsedSteps * stepIntervalSeconds : null;
   const nextIncrementAt =
     hasAuction && currentDiscountBps < maxDiscountBps && currentStepStartedAt !== null
@@ -171,7 +175,7 @@ export function deriveAuctionRateState(
       nowSeconds,
     }),
     hasAuction,
-    isExpired: typeof dueDate === 'number' && dueDate > 0 ? nowSeconds >= dueDate : false,
+    isExpired: status === 'expired',
     isFunded: ['funded', 'paid', 'defaulted'].includes(status),
   };
 }
