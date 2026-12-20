@@ -44,7 +44,11 @@ export class MockGovernanceClient implements GovernanceClient {
     this.protocolParams = options?.protocolParams
       ? { ...options.protocolParams }
       : { ...SEED_PROTOCOL_PARAMS };
-    this.votingPower = options?.votingPower ?? 1_250;
+    const votingPower = options?.votingPower ?? 1_250;
+    if (!Number.isFinite(votingPower) || !Number.isInteger(votingPower) || votingPower < 0) {
+      throw new Error("votingPower must be a non-negative integer");
+    }
+    this.votingPower = votingPower;
   }
 
   // ─── Reads ──────────────────────────────────────────────────────────────────

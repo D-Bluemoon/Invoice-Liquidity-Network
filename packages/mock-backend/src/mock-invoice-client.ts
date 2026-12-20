@@ -30,6 +30,10 @@ function delay(ms = 80): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function cloneScore(score: PayerScore): PayerScore {
+  return { ...score };
+}
+
 // ─── MockInvoiceClient ────────────────────────────────────────────────────────
 
 /**
@@ -72,9 +76,11 @@ export class MockInvoiceClient implements InvoiceClient {
   }) {
     const seedInvoices = options?.invoices ?? SEED_INVOICES;
     this.invoices = new Map(seedInvoices.map((inv) => [inv.id, { ...inv }]));
-    this.reputation = options?.reputation ?? new Map(SEED_REPUTATION);
-    this.balances = options?.balances ?? new Map(SEED_BALANCES);
-    this.allowances = options?.allowances ?? new Map(SEED_ALLOWANCES);
+    this.reputation = new Map(
+      [...(options?.reputation ?? SEED_REPUTATION)].map(([address, score]) => [address, cloneScore(score)]),
+    );
+    this.balances = new Map(options?.balances ?? SEED_BALANCES);
+    this.allowances = new Map(options?.allowances ?? SEED_ALLOWANCES);
     this.contractId = options?.contractId ?? "MOCK_CONTRACT";
   }
 
@@ -144,7 +150,8 @@ export class MockInvoiceClient implements InvoiceClient {
 
   async getPayerScore(payerAddress: string): Promise<PayerScore | null> {
     await delay();
-    return this.reputation.get(payerAddress) ?? null;
+    const score = this.reputation.get(payerAddress);
+    return score === undefined ? null : cloneScore(score);
   }
 
   async getPayerScoresBatch(
@@ -153,7 +160,8 @@ export class MockInvoiceClient implements InvoiceClient {
     await delay();
     const result = new Map<string, PayerScore | null>();
     for (const addr of addresses) {
-      result.set(addr, this.reputation.get(addr) ?? null);
+      const score = this.reputation.get(addr);
+      result.set(addr, score === undefined ? null : cloneScore(score));
     }
     return result;
   }

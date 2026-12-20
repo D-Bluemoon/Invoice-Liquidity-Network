@@ -7,6 +7,15 @@ function makeClient() {
 }
 
 describe("MockGovernanceClient — reads", () => {
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])("rejects invalid voting power %s", (votingPower) => {
+    expect(() => new MockGovernanceClient({ votingPower })).toThrow("votingPower must be a non-negative integer");
+  });
+
+  it("preserves an explicit zero voting power", async () => {
+    const client = new MockGovernanceClient({ votingPower: 0 });
+    expect(await client.getVotingPower(CAROL)).toBe(0);
+  });
+
   it("fetchProposals returns 6 seed proposals", async () => {
     const client = makeClient();
     const proposals = await client.fetchProposals();

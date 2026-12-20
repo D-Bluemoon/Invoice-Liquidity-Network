@@ -7,6 +7,13 @@ function makeClient() {
 }
 
 describe("MockInvoiceClient — invoice reads", () => {
+  it("isolates a caller-owned reputation map", async () => {
+    const scores = new Map([[BOB, { score: 50, settled_on_time: 0, defaults: 0 }]]);
+    const client = new MockInvoiceClient({ reputation: scores });
+    await client.markPaid(BOB, 3n);
+    expect(scores.get(BOB)).toEqual({ score: 50, settled_on_time: 0, defaults: 0 });
+  });
+
   it("getInvoiceCount returns 13 (seed size)", async () => {
     const client = makeClient();
     expect(await client.getInvoiceCount()).toBe(13n);

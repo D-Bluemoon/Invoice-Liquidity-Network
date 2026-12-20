@@ -23,6 +23,7 @@ export interface TokenAmount {
 
 export interface PartialPaymentParams {
   invoiceId: bigint;
+  address?: string;
   /** Amount to pay in this installment (in smallest token units). */
   amount: bigint;
   tokenId: string;
@@ -32,6 +33,7 @@ export interface PartialPaymentParams {
 
 export interface MultiTokenPaymentParams {
   invoiceId: bigint;
+  address?: string;
   /** Token amounts to combine for this payment. */
   tokens: TokenAmount[];
   /** Optional memo to attach to the payment transaction. */
@@ -41,6 +43,7 @@ export interface MultiTokenPaymentParams {
 export interface ScheduledPayment {
   id: string;
   invoiceId: bigint;
+  address?: string;
   tokenId: string;
   amount: bigint;
   scheduledAt: string;
@@ -56,6 +59,7 @@ export interface ScheduledPayment {
 
 export interface SchedulePaymentParams {
   invoiceId: bigint;
+  address?: string;
   tokenId: string;
   amount: bigint;
   executeAt: number | Date;
@@ -65,6 +69,7 @@ export interface SchedulePaymentParams {
 export interface PaymentRecord {
   id: string;
   invoiceId: bigint;
+  address?: string;
   type: "partial" | "full" | "multi-token" | "scheduled";
   status: PaymentStatus;
   tokens: TokenAmount[];
@@ -106,6 +111,14 @@ function generateId(): string {
   return `pay_${timestamp}_${random}`;
 }
 
+function cloneRecord(record: PaymentRecord): PaymentRecord {
+  return { ...record, tokens: record.tokens.map((token) => ({ ...token })) };
+}
+
+function cloneScheduled(payment: ScheduledPayment): ScheduledPayment {
+  return { ...payment };
+}
+
 // ── Client interface ───────────────────────────────────────────────────────
 
 export interface PaymentClient {
@@ -140,7 +153,7 @@ export class PaymentProcessor {
    * The amount must be less than or equal to the remaining unfunded balance.
    */
   async payPartial(params: PartialPaymentParams): Promise<PaymentRecord> {
-    const { invoiceId, amount, tokenId, memo } = params;
+    const { invoiceId, address, amount, tokenId, memo } = params;
 
     const invoice = await this.client.getInvoice(invoiceId);
     const funded = invoice.fundedAmount ?? 0n;
@@ -158,6 +171,7 @@ export class PaymentProcessor {
     const record: PaymentRecord = {
       id: generateId(),
       invoiceId,
+      ...(address === undefined ? {} : { address }),
       type: "partial",
       status: "processing",
       tokens: [{ tokenId, amount }],
@@ -181,7 +195,7 @@ export class PaymentProcessor {
       this.history.set(record.id, { ...record });
     }
 
-    return record;
+    return cloneRecord(record);
   }
 
   // ── Multi-token payments ─────────────────────────────────────────────────
@@ -192,7 +206,7 @@ export class PaymentProcessor {
    * error is surfaced after partial completion.
    */
   async payMultiToken(params: MultiTokenPaymentParams): Promise<PaymentRecord[]> {
-    const { invoiceId, tokens, memo } = params;
+    const { invoiceId, address, tokens, memo } = params;
 
     if (tokens.length === 0) {
       throw new Error("At least one token amount is required for a multi-token payment");
@@ -208,6 +222,7 @@ export class PaymentProcessor {
       const record: PaymentRecord = {
         id: generateId(),
         invoiceId,
+        ...(address === undefined ? {} : { address }),
         type: "multi-token",
         status: "processing",
         tokens: [{ tokenId, amount, symbol }],
@@ -234,7 +249,7 @@ export class PaymentProcessor {
       records.push(record);
     }
 
-    return records;
+    return records.map(cloneRecord);
   }
 
   // ── Payment scheduling ────────────────────────────────────────────────────
@@ -244,7 +259,7 @@ export class PaymentProcessor {
    * The scheduler polls every 30 seconds; call `startScheduler()` to activate it.
    */
   schedulePayment(params: SchedulePaymentParams): ScheduledPayment {
-    const { invoiceId, tokenId, amount, executeAt, memo } = params;
+    const { invoiceId, address, tokenId, amount, executeAt, memo } = params;
     const executeAtTs =
       executeAt instanceof Date ? Math.floor(executeAt.getTime() / 1000) : executeAt;
 
@@ -258,6 +273,7 @@ export class PaymentProcessor {
     const scheduled: ScheduledPayment = {
       id: generateId(),
       invoiceId,
+      ...(address === undefined ? {} : { address }),
       tokenId,
       amount,
       scheduledAt: new Date().toISOString(),
@@ -269,7 +285,7 @@ export class PaymentProcessor {
     };
 
     this.scheduledPayments.set(scheduled.id, scheduled);
-    return scheduled;
+    return cloneScheduled(scheduled);
   }
 
   /**
@@ -287,7 +303,7 @@ export class PaymentProcessor {
     payment.status = "cancelled";
     payment.updatedAt = new Date().toISOString();
     this.scheduledPayments.set(id, payment);
-    return payment;
+    return cloneScheduled(payment);
   }
 
   /**
@@ -346,7 +362,7 @@ export class PaymentProcessor {
    */
   getScheduledPayments(status?: PaymentStatus): ScheduledPayment[] {
     const all = Array.from(this.scheduledPayments.values());
-    return status ? all.filter((p) => p.status === status) : all;
+    return (status ? all.filter((p) => p.status === status) : all).map(cloneScheduled);
   }
 
   // ── Payment verification ──────────────────────────────────────────────────
@@ -387,7 +403,7 @@ export class PaymentProcessor {
       paidAmount: fundedOnChain,
       remainingAmount,
       isFullyPaid,
-      payments: invoicePayments,
+      payments: invoicePayments.map(cloneRecord),
       verifiedAt: new Date().toISOString(),
       issues,
     };
@@ -403,6 +419,9 @@ export class PaymentProcessor {
 
     if (options.invoiceId !== undefined) {
       records = records.filter((r) => r.invoiceId === options.invoiceId);
+    }
+    if (options.address !== undefined) {
+      records = records.filter((r) => r.address === options.address);
     }
     if (options.status) {
       records = records.filter((r) => r.status === options.status);
@@ -431,7 +450,7 @@ export class PaymentProcessor {
       records = records.slice(0, options.limit);
     }
 
-    return records;
+    return records.map(cloneRecord);
   }
 
   /**
