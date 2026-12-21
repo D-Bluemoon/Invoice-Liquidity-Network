@@ -1037,6 +1037,11 @@ export class ILNSdk {
 
       await this.signAndSend(preparedTransaction, params.funder, 'claimDefault');
       track('claimDefault', this.analyticsNetwork, true);
+
+      // Invalidate cache for this invoice after a successful default claim.
+      // Failed or offline-queued claims never reach this line, so confirmed
+      // state is only evicted once the transaction is mined.
+      this.cache.invalidate(`invoice:${params.invoiceId}`);
     } catch (err: any) {
       if (
         this.offlineManager &&
