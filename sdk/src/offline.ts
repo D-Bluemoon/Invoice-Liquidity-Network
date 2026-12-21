@@ -6,6 +6,7 @@
 
 import { ILNError, InvalidStateError, NotFoundError } from './errors';
 import { createLogger } from './logger';
+import { assertNoMalformedTags, parseFromStorage, stringifyForStorage } from './storage-codec';
 
 const logger = createLogger('offline');
 
@@ -93,6 +94,14 @@ function createMemoryStorage(): OfflineStorage {
     setItem: (key, value) => store.set(key, value),
     removeItem: (key) => store.delete(key),
   };
+}
+
+function isQueueItem(value: unknown): value is OfflineQueueItem {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const item = value as Record<string, unknown>;
+  return typeof item.id === 'string' && typeof item.operation === 'string';
 }
 
 // ---------------------------------------------------------------------------
@@ -348,22 +357,62 @@ export class OfflineManager {
   }
 
   private loadQueue(): void {
+    let stored: string | null = null;
     try {
-      const stored = this.config.storage.getItem(this.config.storageKey);
-      if (stored) {
-        this.queue = JSON.parse(stored);
-        logger.debug(`Loaded ${this.queue.length} items from storage`);
-      }
+      stored = this.config.storage.getItem(this.config.storageKey);
+    } catch (error) {
+      logger.error(`Failed to read queue from storage: ${error}`);
+      this.queue = [];
+      return;
+    }
+
+    if (!stored) {
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = parseFromStorage<unknown>(stored);
     } catch (error) {
       logger.error(`Failed to load queue from storage: ${error}`);
       this.queue = [];
+      return;
     }
+
+    if (!Array.isArray(parsed)) {
+      logger.error('Failed to load queue from storage: payload is not a list');
+      this.queue = [];
+      return;
+    }
+
+    const items: OfflineQueueItem[] = [];
+    for (const candidate of parsed) {
+      try {
+        // Rejects items whose params still carry an unrevived BigInt tag.
+        assertNoMalformedTags(candidate);
+        if (isQueueItem(candidate)) {
+          items.push(candidate);
+        } else {
+          logger.warn('Skipping offline queue item with an invalid shape');
+        }
+      } catch (error) {
+        // One unreadable item must not discard the rest of the queue.
+        logger.warn('Skipping offline queue item with malformed BigInt data', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    this.queue = items;
+    logger.debug(`Loaded ${this.queue.length} items from storage`);
   }
 
   private saveQueue(): void {
     try {
-      this.config.storage.setItem(this.config.storageKey, JSON.stringify(this.queue));
+      this.config.storage.setItem(this.config.storageKey, stringifyForStorage(this.queue));
     } catch (error) {
+      // The queue stays usable in memory; the failure is surfaced so callers
+      // do not assume the item was durably accepted.
       logger.error(`Failed to save queue to storage: ${error}`);
     }
   }

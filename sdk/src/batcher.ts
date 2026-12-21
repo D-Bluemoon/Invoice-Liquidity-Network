@@ -4,6 +4,8 @@
  * RPC / indexer load and latency.
  */
 
+import { detachSnapshot } from './snapshot';
+
 export interface RequestBatchingOptions {
   /** Whether request batching and deduplication is enabled. Defaults to false. */
   enabled?: boolean;
@@ -74,7 +76,8 @@ export class RequestBatcher {
     // In-flight deduplication
     if (this.options.deduplicate && this.pendingInflight.has(key)) {
       this.deduplicatedRequests++;
-      return this.pendingInflight.get(key) as Promise<T>;
+      // Each coalesced caller owns its own copy of the shared result.
+      return (this.pendingInflight.get(key) as Promise<T>).then((value) => detachSnapshot(value));
     }
 
     // Queue for coalesced batch window if windowMs > 0
@@ -131,7 +134,8 @@ export class RequestBatcher {
           try {
             const result = await entry.fn();
             for (const res of entry.resolvers) {
-              res.resolve(result);
+              // Never hand the same mutable object to two coalesced callers.
+              res.resolve(detachSnapshot(result));
             }
             return result;
           } catch (error) {
