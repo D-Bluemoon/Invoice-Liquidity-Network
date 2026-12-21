@@ -1,10 +1,10 @@
-import { Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
+import { InvalidStateError, SigningFailedError, UnsupportedEnvironmentError, WalletNotConnectedError } from './errors';
+import { Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 
-import type { NetworkConfig, SignTransactionOptions, TransactionSigner } from "./types";
+import type { NetworkConfig, SignTransactionOptions, TransactionSigner } from './types';
 
-const TESTNET_CONTRACT_ID =
-  "CD3TE3IAHM737P236XZL2OYU275ZKD6MN7YH7PYYAXYIGEH55OPEWYJC";
-const TESTNET_RPC_URL = "https://soroban-testnet.stellar.org";
+const TESTNET_CONTRACT_ID = 'CD3TE3IAHM737P236XZL2OYU275ZKD6MN7YH7PYYAXYIGEH55OPEWYJC';
+const TESTNET_RPC_URL = 'https://soroban-testnet.stellar.org';
 
 /**
  * Pre-configured network settings for the ILN testnet contract.
@@ -33,7 +33,7 @@ export const ILN_TESTNET: NetworkConfig = {
  *
  * @example
  * ```ts
- * import { createKeypairSigner } from "@invoice-liquidity/sdk";
+ * import { createKeypairSigner } from "@iln/sdk";
  *
  * const signer = createKeypairSigner("S...");
  * const sdk = new ILNSdk({
@@ -50,10 +50,7 @@ export function createKeypairSigner(secretKey: string): TransactionSigner {
       return keypair.publicKey();
     },
     async signTransaction(transactionXdr: string, options: SignTransactionOptions) {
-      const transaction = TransactionBuilder.fromXDR(
-        transactionXdr,
-        options.networkPassphrase,
-      );
+      const transaction = TransactionBuilder.fromXDR(transactionXdr, options.networkPassphrase);
 
       transaction.sign(keypair);
       return transaction.toXDR();
@@ -73,7 +70,7 @@ export function createKeypairSigner(secretKey: string): TransactionSigner {
  *
  * @example
  * ```ts
- * import { createFreighterSigner } from "@invoice-liquidity/sdk";
+ * import { createFreighterSigner } from "@iln/sdk";
  *
  * const signer = createFreighterSigner();
  * const sdk = new ILNSdk({
@@ -100,8 +97,8 @@ export function createFreighterSigner(address?: string): TransactionSigner {
       });
 
       if (result.error || !result.signedTxXdr) {
-        throw new Error(
-          result.error ? String(result.error) : "Freighter did not return a signed transaction.",
+        throw new SigningFailedError(
+          result.error ? String(result.error) : 'Freighter did not return a signed transaction.'
         );
       }
 
@@ -120,24 +117,24 @@ type FreighterModule = {
   requestAccess: () => Promise<{ address?: string; error?: unknown }>;
   signTransaction: (
     transactionXdr: string,
-    options: { address?: string; networkPassphrase: string },
+    options: { address?: string; networkPassphrase: string }
   ) => Promise<{ error?: unknown; signedTxXdr?: string }>;
 };
 
 async function loadFreighter(): Promise<FreighterModule> {
-  if (typeof window === "undefined") {
-    throw new Error("Freighter signing is only available in browser environments.");
+  if (typeof window === 'undefined') {
+    throw new UnsupportedEnvironmentError('Freighter signing is only available in browser environments.');
   }
 
-  const freighter = await import("@stellar/freighter-api");
+  const freighter = await import('@stellar/freighter-api');
   const connected = freighter.isConnected ? await freighter.isConnected() : undefined;
 
   if (connected?.error) {
-    throw new Error(String(connected.error));
+    throw new WalletNotConnectedError(String(connected.error));
   }
 
   if (connected && !connected.isConnected) {
-    throw new Error("Freighter extension is not installed or not available.");
+    throw new WalletNotConnectedError('Freighter extension is not installed or not available.');
   }
 
   return freighter as FreighterModule;
@@ -146,7 +143,7 @@ async function loadFreighter(): Promise<FreighterModule> {
 async function resolveFreighterAddress(freighter: FreighterModule): Promise<string> {
   const current = await freighter.getAddress();
   if (current.error) {
-    throw new Error(String(current.error));
+    throw new WalletNotConnectedError(String(current.error));
   }
   if (current.address) {
     return current.address;
@@ -154,8 +151,8 @@ async function resolveFreighterAddress(freighter: FreighterModule): Promise<stri
 
   const requested = await freighter.requestAccess();
   if (requested.error || !requested.address) {
-    throw new Error(
-      requested.error ? String(requested.error) : "Freighter did not provide an account address.",
+    throw new WalletNotConnectedError(
+      requested.error ? String(requested.error) : 'Freighter did not provide an account address.'
     );
   }
 
@@ -164,15 +161,18 @@ async function resolveFreighterAddress(freighter: FreighterModule): Promise<stri
 
 async function assertFreighterNetwork(
   freighter: FreighterModule,
-  expectedPassphrase: string = Networks.TESTNET,
+  expectedPassphrase: string = Networks.TESTNET
 ): Promise<void> {
   if (!freighter.getNetworkDetails) {
     return;
   }
 
   const network = await freighter.getNetworkDetails();
+  if (!network) {
+    return;
+  }
   if (network.error) {
-    throw new Error(String(network.error));
+    throw new WalletNotConnectedError(String(network.error));
   }
 
   if (
@@ -180,6 +180,6 @@ async function assertFreighterNetwork(
     expectedPassphrase &&
     network.networkPassphrase !== expectedPassphrase
   ) {
-    throw new Error("Freighter is connected to a different Stellar network.");
+    throw new InvalidStateError('Freighter is connected to a different Stellar network.');
   }
 }

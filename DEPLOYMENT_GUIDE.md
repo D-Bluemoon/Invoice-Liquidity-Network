@@ -576,7 +576,33 @@ To modify trigger events or notification behavior:
 
 ---
 
-**Status**: ✅ Ready for Production  
-**Date**: 2026-06-02  
-**Branch**: `docs/changelog-page`  
 **Deployment Target**: Main repository with CI automation
+
+## Docker Deployment Tooling
+
+The network uses Docker-based tooling for repeatable, isolated deployments and environment seeding.
+
+### Contract Deployer
+
+The `contract-deployer/` directory contains the Dockerfile and script used to deploy the Soroban contracts.
+It compiles the contracts, generates a deployment admin key, funds it, and deploys the WASM to the network.
+
+To use the deployer:
+```bash
+cd contract-deployer
+docker build -t iln-contract-deployer .
+docker run --network host -v $(pwd)/../.docker-output:/workspace/.docker-output iln-contract-deployer
+```
+The deployed contract ID will be written to `.docker-output/contract-id.txt`.
+
+### Account Seeder
+
+The `account-seeder/` directory contains tooling to bootstrap test accounts and assets.
+It is primarily used for local development and testnet environments.
+
+To use the seeder:
+```bash
+cd account-seeder
+docker build -t iln-account-seeder .
+docker run --network host -v $(pwd)/../.docker-output:/workspace/.docker-output iln-account-seeder
+```

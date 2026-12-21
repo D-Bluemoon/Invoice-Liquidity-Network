@@ -19,12 +19,18 @@ The smart contract repo produces a compiled WASM and a contract spec (`spec.json
 Each row represents a tested, compatible combination of component versions. **The CI pipeline validates that the currently checked-out versions match at least one row in this table.**
 
 <!-- COMPATIBILITY_MATRIX_START -->
-| Contract (`invoice_liquidity`) | SDK (`@invoice-liquidity/sdk`) | Frontend (`ILN-Frontend`) | Notes |
+| Contract (`invoice_liquidity`) | SDK (`@iln/sdk`) | Frontend (`ILN-Frontend`) | Notes |
 |---|---|---|---|
 | `0.1.0` | `0.1.0` | `0.1.0` | Initial release — all components aligned |
 <!-- COMPATIBILITY_MATRIX_END -->
 
 > **Important**: The markers `<!-- COMPATIBILITY_MATRIX_START -->` and `<!-- COMPATIBILITY_MATRIX_END -->` are parsed by the CI compatibility check script. Do not remove or rename them.
+
+### Relationship to the docs site version banner
+
+The documentation site is single-track: it always describes the latest build deployed to Stellar testnet, and states which contract and SDK release that is in a banner on every page. See [Documentation Versioning](versioning.md) for the policy and for the declared values.
+
+The banner reads from [`docs/version-manifest.json`](version-manifest.json), and `scripts/check-compatibility.ts` asserts that the manifest's `(contract, sdk)` pair appears in the matrix above. A banner can therefore never advertise a combination this table does not list — if you add a row here for a new release, bump the manifest in the same PR, and vice versa.
 
 ---
 
@@ -36,10 +42,10 @@ ILN-Smart-Contract (Rust / Soroban)
         │  stellar contract build → .wasm
         │  stellar contract info  → spec.json
         ▼
-@invoice-liquidity/sdk (TypeScript)
+@iln/sdk (TypeScript)
         │
         │  pnpm generate:types → sdk/src/generated/types.ts
-        │  npm publish → @invoice-liquidity/sdk@x.y.z
+        │  npm publish → @iln/sdk@x.y.z
         ▼
 ILN-Frontend (Next.js)
         │
@@ -81,6 +87,11 @@ Open `docs/cross-repo-dependencies.md` and add a new row between the `COMPATIBIL
 | `0.2.0` | `0.2.0` | `0.1.0` | Contract + SDK bump; frontend unchanged |
 ```
 
+If the newly deployed contract or SDK is what the docs now describe, update
+[`docs/version-manifest.json`](version-manifest.json) in the same PR and mirror the change into
+`packages/docs/lib/docs-version.ts` and `docs/theme.config.jsx`. The compatibility check fails
+otherwise. See [Documentation Versioning](versioning.md).
+
 ### 3. Regenerate SDK types (if contract changed)
 
 ```bash
@@ -106,9 +117,13 @@ A dedicated CI job (`check-compatibility`) runs on every push and pull request. 
 1. Reads the current `version` from each of the three source files
 2. Parses the compatibility matrix table in this document
 3. Asserts that the current `(contract, sdk, frontend)` tuple appears in at least one row
-4. Fails with a clear error message if no matching row is found
+4. Validates the docs site version declaration:
+   - `packages/docs/lib/docs-version.ts` and `docs/theme.config.jsx` match [`docs/version-manifest.json`](version-manifest.json)
+   - both versioning pages (`docs/versioning.md`, `packages/docs/content/versioning.mdx`) quote the manifest's contract version and contract ID
+   - the manifest's `(contract, sdk)` pair appears in the matrix above
+5. Fails with a clear error message if any of the above does not hold
 
-The check script lives at [`scripts/check-compatibility.ts`](../scripts/check-compatibility.ts).
+The check script lives at [`scripts/check-compatibility.ts`](../scripts/check-compatibility.ts) and is also runnable locally via `pnpm check-compatibility`.
 
 ---
 
@@ -122,3 +137,15 @@ A: The existing `sdk-types-sync` CI job catches this. It rebuilds the contract, 
 
 **Q: Can I have multiple valid rows for the same contract version?**
 A: Yes. For example, contract `0.1.0` may be compatible with SDK `0.1.0` and SDK `0.1.1` if the spec didn't change.
+
+---
+
+## Service Level Objectives (SLOs) Cross-Repo Reference
+
+The main repository hosts authoritative SLO definitions for the ecosystem in [`docs/slos.md`](slos.md). Downstream repositories (`ILN-Frontend` and `ILN-Smart-Contract`) MUST reference these authoritative numbers for downtime resilience, lag tolerances, and timeout settings:
+
+- **Indexer Ingestion Lag Target**: `< 5.0s` for 99.9% of ledgers. Frontend cache resilience fallback window is set to **15.0s** based on this target.
+- **Oracle Verification Latency Target**: `p95 < 150ms`, `p99 < 400ms`. Frontend badge verification spinner timeout is capped at **2.0s**.
+- **Notification Delivery Latency Target**: `p95 < 10.0s` across email, SMS, and webhooks. Frontend polling interval aligns with this 10.0s target.
+- **Uptime Targets**: Indexer `99.9%`, Oracle Service `99.95%`, Notification Service `99.9%`.
+

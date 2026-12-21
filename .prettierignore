@@ -1,0 +1,9 @@
+dist/
+build/
+generated/
+*.md
+pnpm-lock.yaml
+coverage/
+.turbo/
+.local/
+.next/

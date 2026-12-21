@@ -12,6 +12,11 @@
       "react-native": "./dist/react-native/index.js",
       "import": "./dist/index.mjs",
       "require": "./dist/index.cjs"
+    },
+    "./legacy": {
+      "types": "./dist/legacy-imports.d.ts",
+      "import": "./dist/legacy-imports.mjs",
+      "require": "./dist/legacy-imports.cjs"
     }
   },
   "react-native": {
@@ -21,47 +26,62 @@
     "dist",
     "README.md"
   ],
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/legacy-imports.mjs",
+    "./dist/legacy-imports.cjs"
+  ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "peerDependencies": {
-    "react": ">=17",
+    "react": "^19.0.0",
     "react-native": ">=0.72"
   },
   "peerDependenciesMeta": {
-    "react": { "optional": true },
-    "react-native": { "optional": true }
+    "react": {
+      "optional": true
+    },
+    "react-native": {
+      "optional": true
+    }
   },
   "scripts": {
-    "build": "tsup",
-    "prepare": "husky install",
+    "build": "tsup && node ../scripts/check-bundle-size.js",
+    "prepare": "husky install || true",
     "lint": "eslint src --ext .ts",
     "test": "vitest run",
-    "test:integration": "vitest run tests/integration.test.ts",
-    "test:integration:testnet": "vitest run tests/integration/testnet.test.ts",
-    "test:e2e-local": "vitest run __tests__/e2e/*.test.ts",
+    "test:integration": "vitest run src/integration.test.ts",
+    "test:integration:testnet": "vitest run src/integration/testnet.test.ts",
+    "test:e2e-local": "vitest run src/e2e/*.test.ts",
+    "test:browser": "playwright test",
     "test:coverage": "vitest run --coverage",
-    "check": "tsc --noEmit",
-    "docs:generate": "typedoc --out ../docs/sdk-api src/index.ts"
+    "type-check": "tsc --noEmit",
+    "docs:generate": "typedoc --out ../docs/sdk-api src/index.ts",
+    "check-size": "node ../scripts/check-bundle-size.js"
   },
   "dependencies": {
     "@iln/shared": "workspace:*",
     "@stellar/freighter-api": "^6.0.1",
     "@stellar/stellar-sdk": "^15.0.1",
-    "debug": "^5.1.0"
+    "axios": "^1.16.0"
   },
   "devDependencies": {
     "@iln/eslint-config": "workspace:*",
-    "@types/node": "^24.7.2",
+    "@playwright/test": "^1.49.1",
+    "@types/node": "^20.0.0",
+    "@typescript-eslint/eslint-plugin": "^6.0.0",
+    "@typescript-eslint/parser": "^6.0.0",
     "@vitest/coverage-v8": "^4.1.5",
+    "fast-check": "^3.23.0",
+    "eslint": "^8.0.0",
+    "eslint-config-prettier": "^9.0.0",
     "@commitlint/cli": "^17.6.0",
     "@commitlint/config-conventional": "^17.6.0",
-    "fast-check": "^4.8.0",
     "husky": "^8.0.0",
     "tsup": "^8.5.0",
-    "typedoc": "^0.26.0",
+    "typedoc": "^0.27.0",
     "typescript": "^5.9.3",
+    "vite": "^6.1.0",
     "vitest": "^4.1.5"
   }
 }

@@ -1,5 +1,11 @@
 # ILN Architecture
 
+> **Last reconciled:** 2026-11-20 — verified against `pnpm-workspace.yaml`,
+> `README.md`, `indexer/src/poller.ts`, `notifications/src/poller.ts`, and the
+> service directories in this repository. Deployment status is stated only
+> where this repository provides evidence for it; an external repo's deploy
+> state is not inferred here.
+
 ## Three-Repo Structure
 
 ILN is split across three GitHub repositories, each with a distinct responsibility:
@@ -33,7 +39,9 @@ flowchart TD
 
     subgraph OffChain["Off-Chain Services"]
         INDEXER["Indexer Service\n(Express + SQLite)"]
+        ORACLE["Oracle Service\n(Express + Redis optional)"]
         NOTIF["Notifications Service\n(Express + SQLite)"]
+        WORKERS["Workers\n(analytics-collector)"]
     end
 
     subgraph OnChain["Stellar / Soroban"]
@@ -63,22 +71,63 @@ flowchart TD
     INDEXER -->|fetches state via get_invoice| RPC
     ASDK -->|REST queries| INDEXER
 
+    ORACLE -->|history queries| INDEXER
+    ORACLE -->|reputation reads| RPC
+    CALLER["Caller / SDK\n(funding decision)"] -->|POST /v1/verify| ORACLE
+    CALLER -->|fund_invoice()| ILNSDK
+
     NOTIF -->|polls events| RPC
     NSDK -->|subscribe / unsubscribe| NOTIF
 
-    HORIZON -->|SSE event stream| INDEXER
+    HORIZON -->|SSE event stream| HINDEXER["@iln/indexer\n(utility library)"]
+
+    WORKERS -->|collects analytics data| INDEXER
 
     ILC --> DIST
     GOV -->|updates params| ILC
 ```
 
+Two edges are easy to get wrong and are worth stating explicitly:
+
+- **The contract never calls the oracle.** Soroban contracts cannot make HTTP
+  requests. A caller/SDK obtains a verdict over REST and uses it in its funding
+  decision; the on-chain `require_oracle_verification` path is an input to that
+  caller-side decision, not an on-chain HTTP call.
+- **The production indexer service polls Soroban RPC**, not Horizon. Horizon
+  SSE is used by the separate `packages/indexer/` utility library, which is a
+  different artifact with a different data source (see
+  [README.md](../README.md#indexer-client-library-packagesindexer)).
+
 ---
+
+## Component Status
+
+The diagram describes the intended topology. This table records what is
+actually active in this repository, what is external, and what is not deployed.
+
+| Component | Location | Status | Evidence / scope |
+| --- | --- | --- | --- |
+| `@iln/sdk`, `@invoice-liquidity/cli` | `sdk/`, `cli/` | Active | Workspace packages, tests, and public entry points |
+| Indexer service (`iln-indexer`) | `indexer/` | Active | Soroban RPC poller, SQLite, REST/GraphQL; Railway is the documented deployment target |
+| Notifications service | `notifications/` | Active | RPC poller, delivery channels, provider-health and tests; deployed separately |
+| Oracle service | `oracle-service/` | Active | Express service with unit/chaos/coverage suites; deployment target is environment-specific |
+| Analytics collector | `workers/analytics-collector/` | Active (deployable) | Cloudflare Worker + `wrangler.toml`; this repo does not assert a live deployment |
+| `@iln/react`, `@iln/shared`, `@iln/indexer`, `@iln/opentelemetry`, `@iln/mock-backend` | `packages/*` | Active libraries | Workspace members with published or internal consumers |
+| `@iln/sdk-next` | `packages/sdk/` | Experimental | Alternate SDK surface; not the production SDK |
+| `@invoice-liquidity/docs-next` | `packages/docs/` | Active (deployed site) | Canonical docs site at docs.iln.finance |
+| Legacy docs app (`@invoice-liquidity/docs`) | `docs/` | **Not deployed** | Nextra 2 source of record during migration; content is authoritative, app is not |
+| `ILN-Frontend` | `frontend/` submodule | External repo | Pinned as a submodule; source and deployment live in that repo |
+| `ILN-Smart-Contract` | `backend/` submodule | External repo | Pinned as a submodule; contract source and deployment live in that repo |
+| Mainnet contracts | `ILN-Smart-Contract` | **Planned / pending audit** | Testnet and standalone are the documented targets; this repo does not verify a mainnet deployment |
+
+> `frontend/` and `backend/` are git submodules and are empty until
+> `git submodule update --init` is run. Neither is a pnpm workspace member.
 
 ## Package Structure (Org Root Repo)
 
 ```
 Invoice-Liquidity-Network/
-├── sdk/                    # @invoice-liquidity/sdk
+├── sdk/                    # @iln/sdk
 │   └── src/
 │       ├── client.ts       # ILNSdk — wraps all contract calls
 │       ├── signers.ts      # Freighter (browser) + Keypair (Node) signers
@@ -92,31 +141,65 @@ Invoice-Liquidity-Network/
 │       ├── client.ts       # ILNClient wrapping SDK for CLI use
 │       └── config.ts       # .iln.json / env var resolution
 │
-├── indexer/                # iln-indexer (private, deployed to Railway)
+├── indexer/                # iln-indexer (private, deployed to Railway/similar)
 │   └── src/
 │       ├── api.ts          # Express REST API
 │       ├── processor.ts    # Event decode + upsert logic
 │       ├── db.ts           # SQLite queries
 │       └── rpc.ts          # get_invoice() helper
 │
+├── oracle-service/         # @iln/oracle-service (off-chain payer verification)
+│   └── src/
+│       ├── api.ts          # Express REST API for payer verification
+│       ├── verifier.ts     # Payer creditworthiness verification logic
+│       └── cache.ts        # Redis cache for verification results
+│
 ├── notifications/          # iln-notifications (private, deployed separately)
 │   └── src/
 │       ├── api.ts          # Subscribe / unsubscribe endpoints
-│       ├── dispatcher.ts   # Email (Resend) + webhook delivery
+│       ├── dispatcher.ts   # Email (Resend) + webhook + SMS delivery
 │       └── poller.ts       # Event polling loop
 │
 ├── packages/
-│   └── indexer/            # @iln/indexer — reusable Horizon indexer utility
-│       └── src/
-│           ├── indexer.ts  # ILNEventIndexer class (SSE + pagination)
-│           └── types.ts    # ContractEvent, IndexerOptions
+│   ├── shared/             # @iln/shared — shared domain types
+│   ├── indexer/            # @iln/indexer — reusable Horizon indexer utility
+│   │   └── src/
+│   │       ├── indexer.ts  # ILNEventIndexer class (SSE + pagination)
+│   │       └── types.ts    # ContractEvent, IndexerOptions
+│   ├── sdk/                # @iln/sdk-next — browser-first SDK rewrite
+│   ├── react/              # @iln/react — React hooks for contract data
+│   ├── mock-backend/       # @iln/mock-backend — in-memory mock for frontend dev
+│   ├── docs/               # @invoice-liquidity/docs-next (Nextra 3 deployed site)
+│   ├── eslint-config/      # @iln/eslint-config — shared ESLint config
+│   ├── test-utils/         # @iln/test-utils — shared test helpers
+│   ├── upgrade-tests/      # @iln/upgrade-tests — upgrade compatibility suite
+│   ├── scripts/            # Internal dev scripts and the iln-dev binary
+│   └── opentelemetry/      # @iln/opentelemetry — instrumentation
+│
+├── workers/
+│   └── analytics-collector/# Background workers for analytics data collection
 │
 ├── examples/
-│   └── portfolio-report/   # Example: LP/freelancer analytics script
+│   ├── javascript-example/ # Basic JavaScript example
+│   ├── typescript-example/ # Full TypeScript example
+│   ├── react-example/      # React integration example
+│   ├── submit-invoice/     # Minimal invoice submission helper
+│   ├── portfolio-report/   # Portfolio reporting example
+│   ├── lp-automation/      # LP automation script
+│   └── governance-monitor/ # Governance proposal monitoring example
 │
-├── tests/e2e/              # End-to-end lifecycle tests (requires local Docker node)
+├── monitoring/             # Infrastructure monitoring
+│   ├── prometheus/         # Prometheus configuration & dashboards
+│   ├── grafana/            # Grafana alerting & visualization
+│   └── cost/               # Cost tracking configuration
+│
+├── docs/                   # Content source of record (legacy Nextra 2 app: not deployed)
+├── account-seeder/         # Docker utility for seeding test accounts
+├── contract-deployer/      # Docker utility for contract deployment
+├── tests/
+│   ├── e2e/                # End-to-end lifecycle tests (requires local Docker node)
+│   └── sdk-integration/    # SDK integration tests
 ├── scripts/                # deploy.ts, seed.sh, fund-wallets.sh, dev-setup.sh
-├── docs/                   # You are here
 ├── docker-compose.yml      # Local Stellar standalone node
 └── pnpm-workspace.yaml     # Workspace manifest
 ```
@@ -155,13 +238,36 @@ The indexer is a Node.js service that keeps an off-chain SQLite mirror of on-cha
 
 This design means the indexer always holds accurate state even if events arrive out of order or after a ledger re-org.
 
+### Oracle Service
+
+The oracle service provides off-chain payer verification for the
+`require_oracle_verification` funding path:
+
+- Combines on-chain behaviour heuristics with an optional advisory identity signal
+- Is consumed by the SDK/caller before `fund_invoice()`; the contract cannot call
+  an HTTP service, so the flag is honoured caller-side
+- Caches verdicts (memory or Redis) with asymmetric TTLs and last-known-good
+  degraded-mode behavior
+- Exposes verification results via REST API for frontend and SDK consumers
+- Monitors fraud signals, stale data, source failover, and KYB provenance
+
+See [oracle-service.md](oracle-service.md) for detailed architecture and deployment.
+
 ### Notifications Service
 
 The notifications service watches the same contract events and dispatches alerts to subscribers:
 
-- Supports `email` (via Resend) and `webhook` channels
-- Triggers: `invoice_funded`, `invoice_paid`, `invoice_defaulted`, `invoice_due_soon`, `invoice_overdue`
+- Supports `email` (via Resend), `webhook`, and `SMS` channels
+- Triggers: `invoice_submitted`, `invoice_funded`, `payment_received`, `invoice_paid` (legacy alias), `invoice_defaulted`, `dispute_opened`, `invoice_due_soon`, `invoice_overdue`
 - Rate-limited to 10 notifications per minute per address, with 3 retry attempts on delivery failure
+
+### Background Workers
+
+Worker processes handle async tasks like analytics data collection:
+
+- `analytics-collector` — aggregates invoice and liquidity pool metrics for reporting
+- Decoupled from synchronous request paths to keep service latency low
+- Can be deployed independently as serverless functions or background jobs
 
 ---
 
@@ -169,7 +275,11 @@ The notifications service watches the same contract events and dispatches alerts
 
 ### Contracts
 
-Three Soroban contracts are deployed, each with a distinct role:
+The contract source lives in the separate
+[ILN-Smart-Contract](https://github.com/Invoice-Liquidity-Network/ILN-Smart-Contract)
+repo and is pinned here as the `backend/` submodule. This repository does not
+build, deploy, or verify those contracts. Three contracts are defined there,
+each with a distinct role:
 
 | Contract | Role |
 |---|---|
@@ -183,9 +293,9 @@ All contracts are written in Rust and compiled to WASM for deployment on Stellar
 
 | Network | RPC URL | Status |
 |---|---|---|
-| Testnet | `https://soroban-testnet.stellar.org` | Deployed |
+| Testnet | `https://soroban-testnet.stellar.org` | Documented target; deployment owned by the contract repo |
 | Standalone | `http://localhost:8000/soroban/rpc` | Local dev via Docker |
-| Mainnet | `https://mainnet.sorobanrpc.com` | Pending audit |
+| Mainnet | `https://mainnet.sorobanrpc.com` | **Planned / pending audit** — not verified from this repo |
 
 ### Deploying a Contract
 
@@ -208,7 +318,7 @@ The script runs `stellar contract build`, uploads the resulting WASM, then write
 
 ## The SDK's Role
 
-The SDK (`@invoice-liquidity/sdk`) is the primary integration point for any application that needs to interact with ILN. It abstracts three layers of complexity:
+The SDK (`@iln/sdk`) is the primary integration point for any application that needs to interact with ILN. It abstracts three layers of complexity:
 
 1. **Transaction construction.** Soroban transactions require building XDR, simulating for footprint, and handling the prepare/sign/submit/poll cycle. The SDK encapsulates all of this behind simple async methods.
 
@@ -280,11 +390,32 @@ The CLI is itself a thin wrapper around the same SDK and serves as a reference i
 
 ---
 
+## Monitoring and Observability
+
+The system includes integrated monitoring infrastructure:
+
+- **Prometheus** (`monitoring/prometheus/`) — metrics scraping and alerting rules for all services
+- **Grafana** (`monitoring/grafana/`) — dashboards for invoice metrics, service health, and SLA tracking
+- **OpenTelemetry** (`packages/opentelemetry/`) — optional distributed tracing instrumentation
+
+Each service (indexer, oracle-service, notifications) exposes Prometheus metrics on a `/metrics` endpoint.
+
+## Deployment Infrastructure
+
+Helper utilities for bootstrapping and deployment:
+
+- **account-seeder** — Docker image for creating and funding test accounts on local/testnet Stellar nodes
+- **contract-deployer** — Docker image for packaging and deploying the three Soroban contracts
+
+See the [DEPLOYMENT_GUIDE.md](../DEPLOYMENT_GUIDE.md) for full deployment workflows.
+
+---
+
 ## Local Development Setup
 
 A full local environment requires:
 
-- Node.js 18+, pnpm 9+
+- Node.js 20+, pnpm 9+
 - Rust + Stellar CLI (for contract builds)
 - Docker (for the local Stellar node)
 
@@ -300,7 +431,7 @@ pnpm install
 docker-compose up -d
 
 # Run E2E tests against the local node
-npm run test:e2e
+pnpm test:e2e
 ```
 
 See [local-development.md](local-development.md) for a complete walkthrough including contract deployment and test account seeding.

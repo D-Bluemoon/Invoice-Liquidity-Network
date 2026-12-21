@@ -1,7 +1,146 @@
 # CI/CD pipeline reference
 
-This repository uses a small set of GitHub Actions workflows to cover code quality, security scanning, coverage, deployments, and repo automation.
+This repository uses GitHub Actions workflows to cover code quality, security scanning, coverage, deployments, and repo automation.
+
+> **This page is machine-checked.** `node scripts/check-workflow-policy.mjs` fails CI
+> when a workflow breaks the token-permission or action-pinning policy below, when the
+> [workflow inventory](#workflow-inventory-generated) differs from the files in
+> `.github/workflows/`, when the pinned-actions table drifts, or when this page names a
+> workflow that does not exist. `actionlint` validates every workflow in the same job.
+> See [runbooks/workflow-policy.md](./runbooks/workflow-policy.md).
 This repository uses GitHub Environments to protect deployment secrets and ensure audit control over network deployments. Shared CI steps for Stellar testnet and pnpm are provided as **reusable workflows** (`workflow_call`) so the main repo, [ILN-Smart-Contract](https://github.com/Invoice-Liquidity-Network/ILN-Smart-Contract), and [ILN-Frontend](https://github.com/Invoice-Liquidity-Network/ILN-Frontend) can reuse the same logic.
+
+## Token permissions (least privilege)
+
+Every workflow declares an explicit top-level `permissions:` block. This overrides the
+repository/organization default `GITHUB_TOKEN` scopes and grants each workflow only the
+access it actually needs, so a compromised action or dependency cannot escalate beyond the
+declared scope.
+
+**Policy**
+
+- **Every** workflow file sets a top-level `permissions:` block — there are no implicit
+  defaults. New workflows must add one. **Enforced** by `check-workflow-policy.mjs`
+  (`permissions-missing`); `permissions: write-all` is refused (`permissions-write-all`).
+- Start from `contents: read` (or `permissions: {}` when the job touches no repo contents,
+  e.g. a pure HTTP probe) and add scopes only where a step demonstrably needs them.
+- Prefer a **read-only top-level default** and elevate at the **job level** for the single
+  job that needs more (release/publish jobs do this for `contents: write` /
+  `id-token: write`). This keeps the elevated scope off every other job in the file.
+- Grant `pull-requests: write` only where a bot comments on or opens PRs; `issues: write`
+  only where a bot writes issues; `security-events: write` only on the CodeQL analyze jobs;
+  `pages: write` + `id-token: write` only for the Pages deploy.
+
+**Scope-by-workflow summary**
+
+| Scope | Workflows |
+| ----- | --------- |
+| `contents: read` only | `codeql` (top-level), `coverage`, `e2e`, `e2e-nightly`, `knip`, `pr-title-lint`, `snyk`, `sdk-browser-tests`, `sdk-e2e-local-node`, `docs-deploy` (default), `deploy` (default), `cross-repo-sync`, `indexer-migrations`, `reusable-cache-pnpm`, `reusable-stellar-setup`; read-only top-level default on `release`, `sdk-release` |
+| `permissions: {}` (none) | `reusable-testnet-health` (HTTP probe only) |
+| `contents: write` | `cli-docs`, `docs-changelog` (commit regenerated docs) |
+| `contents: write` + `pull-requests: write` | `mainnet-checklist-status` (open checklist PR) |
+| `contents: write` + `actions: write` | `coordinate-release` (tag sibling repos, trigger their workflows) |
+| `contents: read` + `pull-requests: write` | `ci`, `changeset-check` (comment status on PRs) |
+| `security-events: write` (job-level) | `codeql` analyze jobs (upload results) |
+| `pages: write` + `id-token: write` (job-level) | `docs-deploy` `deploy` job (OIDC Pages deploy); its `check-meta-nav` and `build` jobs add `pull-requests: write` for failure comments, and `build` `pages: read` for `configure-pages` |
+| `contents: write` + `id-token: write` (job-level) | `release`, `sdk-release` publish jobs (GitHub Release + npm provenance) |
+| `issues: write` | `project-board` (move cards; falls back to `PROJECT_PAT`) |
+
+The table groups the common shapes; the [workflow inventory](#workflow-inventory-generated)
+lists every workflow's exact top-level permissions and is regenerated from the files.
+
+Reusable workflows (`workflow_call`) also declare `permissions:` — the effective token is
+still capped by whatever the **caller** grants, so the declaration documents intent and acts
+as a ceiling, never an escalation.
+
+## Runner, secret, and fork prerequisites
+
+The current workflow files use GitHub-hosted runners (`ubuntu-latest`, with
+platform matrices where explicitly shown); none selects the `self-hosted`
+label. There is therefore no repository self-hosted runner prerequisite today.
+If a workflow is changed to use self-hosted infrastructure, its administrator
+must provide the tools and services the job currently installs or starts
+(including Docker for E2E jobs), and keep untrusted pull request code away from
+persistent runners and privileged credentials. A self-hosted runner label is
+not a substitute for the job's `runs-on` and setup prerequisites.
+
+Secrets are only needed by the workflows that explicitly read them. Examples
+include `SNYK_TOKEN` for `snyk.yml`, `CODECOV_TOKEN` for coverage upload,
+`NPM_TOKEN` for package publishing, and environment-specific deployer keys for
+`deploy.yml`; the workflow reference below lists each workflow's secrets.
+Missing optional secrets use documented fallbacks where present (for example,
+project-board automation); missing required provider credentials make that
+integration fail. Deployment credentials belong in the named GitHub Environment,
+where environment protection rules can require reviewers. CI unit and build
+jobs do not require application secrets.
+
+Pull requests use `pull_request`; the repository does not use
+`pull_request_target` to run their code with the base repository's privileges.
+GitHub does not provide repository secrets to fork-originated pull request
+runs, and the `GITHUB_TOKEN` available to fork PR workflows is restricted by
+GitHub's fork policy. Secret-backed scans or uploads may therefore lack
+credentials on fork PRs. In `ci.yml` and `docs-deploy.yml`, failure-comment
+steps are explicitly skipped for fork PRs. Do not add secrets to PR code or
+make fork checks depend on a privileged token; handle any required privileged
+action through a maintainer-controlled workflow after review.
+
+**Verified limits:** the workflow files and policy checker establish runner
+labels, declared permissions, secret references, and the fork guards described
+here. Actual runner-group access, GitHub Environment reviewers, organization
+fork-token settings, and configured secret values live in GitHub settings and
+cannot be verified from this repository. Maintainers must review those settings
+when enabling a new runner or changing a workflow's privilege boundary.
+
+## Pinned action versions (supply-chain)
+
+Every **third-party** action (anything not published by GitHub under `actions/*`) is pinned
+to a full 40-character commit SHA, with the human-readable version in a trailing comment.
+This is **enforced** for workflows and the composite actions in `.github/actions/`
+(`action-unpinned`, `pin-without-version`):
+
+```yaml
+- uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3.0.3
+```
+
+**Why:** a mutable tag like `@v3` can be force-moved to point at malicious code after we
+adopt it; a commit SHA is immutable, so a review of that exact revision stays valid. First-
+party `actions/*` actions are trusted and left on major-version tags.
+
+**Currently pinned third-party actions**
+
+| Action | Pinned version |
+| ------ | -------------- |
+| `pnpm/action-setup` | v4.4.0 (v3.0.0 in `weekly-observability-digest`) |
+| `dorny/paths-filter` | v3.0.3 |
+| `dorny/test-reporter` | v2.7.0 |
+| `codecov/codecov-action` | v5.5.5 |
+| `github/codeql-action` (`init` + `analyze`) | v3.37.3 |
+| `taiki-e/install-action` | v2.85.1 (with `tool: cargo-llvm-cov`) |
+| `softprops/action-gh-release` | v2.6.2 |
+| `changesets/action` | v1.9.0 |
+| `peter-evans/create-pull-request` | v6.1.0 |
+| `dtolnay/rust-toolchain` | `stable` branch @ `2c7215f` (with explicit `toolchain: stable`) |
+| `upptime/uptime-monitor` | `master` @ `c540f23` |
+| `snyk/actions/setup` | `master` @ `8e119fb` |
+| `CycloneDX/gh-node-module-generatebom` | v1.0.3 (`sdk-release` SBOM; previously referenced as `1.4.0`, a tag that never existed) |
+
+**Exemptions.** The only way to use a third-party reference that is not a commit SHA is an
+entry in [`.github/workflow-policy.json`](../.github/workflow-policy.json) naming the exact
+reference, a release tag (`vX.Y.Z`, never a branch), and the reason. An exemption that no
+workflow uses fails the check (`exemption-stale`). Today there is one:
+`slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0`
+in `release` and `sdk-release` — the SLSA generator verifies its own reference and only
+supports being called by release tag.
+
+Two actions select their behaviour from the ref name, so pinning to a SHA requires passing
+that choice as an input instead: `dtolnay/rust-toolchain` gets `toolchain: stable` and
+`taiki-e/install-action` gets `tool: cargo-llvm-cov`.
+
+**Keeping SHAs current:** Renovate manages these automatically — `renovate.json` sets
+`pinDigests: true` for the `github-actions` manager, so Renovate opens PRs that bump both the
+SHA and the version comment when a new release ships. Do not hand-edit SHAs to "latest"; let
+Renovate propose the update so the version comment stays accurate. See
+[CONTRIBUTING.md](../CONTRIBUTING.md#pinning-third-party-actions) for the contributor policy.
 
 ## Reusable workflow templates
 
@@ -114,6 +253,22 @@ jobs:
 
 The composite action [`.github/actions/setup-pnpm`](../.github/actions/setup-pnpm/action.yml) uses the same cache keys as the reusable workflow so caller jobs stay in sync without duplicating YAML.
 
+### Reusable workflow vs composite action — which to use?
+
+This repo provides **two** shared setup mechanisms for pnpm:
+
+| Mechanism | File | Runs as | When to use |
+| --------- | ---- | ------- | ----------- |
+| Composite action | `.github/actions/setup-pnpm/action.yml` | A step inside a job | Default choice for most jobs. Use when you need pnpm + Node + store cache inside an existing job. |
+| Reusable workflow | `.github/workflows/reusable-cache-pnpm.yml` | A separate top-level job | Use when you want to pre-warm the pnpm store in an **early job** so later jobs in the same workflow hit the cache. The reusable workflow calls the composite action internally. |
+
+**Guidelines:**
+
+- Start with the **composite action** (`./.github/actions/setup-pnpm`) unless you have a specific reason to use the reusable workflow.
+- Use the **reusable workflow** only when you need a dedicated cache-warming job that runs before multiple downstream jobs.
+- Do **not** reimplement pnpm/Node setup inline — always use the shared action or workflow.
+- For Stellar CLI setup, use `reusable-stellar-setup.yml` when you need a funded testnet identity; otherwise install the CLI inline with cargo caching.
+
 ### `reusable-testnet-health.yml`
 
 Requests `/.well-known/stellar.json` from Horizon and sets `healthy` to `true` when the response contains a valid network passphrase.
@@ -151,59 +306,175 @@ When `healthy` is `false`, dependent jobs are skipped and the workflow logs a wa
 
 ---
 
+## Concurrency groups
+
+Most PR/push-triggered workflows use `concurrency` groups to cancel superseded runs, saving CI minutes:
+
+```yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+```
+
+**Workflows with `cancel-in-progress: true`** (safe to cancel — no side effects):
+
+`ci.yml`, `cli-docs.yml`, `cli-smoke.yml`, `coverage.yml`, `e2e.yml`, `codeql.yml`, `snyk.yml`, `knip.yml`, `pr-title-lint.yml`, `changeset-check.yml`, `sdk-api-docs.yml`, `sdk-browser-tests.yml`, `sdk-bundle-size.yml`
+
+**Workflows with `cancel-in-progress: false`** (should not be interrupted):
+
+| Workflow | Reason |
+| -------- | ------ |
+| `release.yml` | Publishing to npm must complete (uses the short-form `concurrency:` string, so `cancel-in-progress` defaults to false) |
+| `sdk-release.yml` | Publishing to npm must complete |
+| `docs-deploy.yml` | Pages deployment must complete (group `pages`) |
+| `e2e-nightly.yml` | Scheduled nightly run — no benefit to cancelling |
+| `sdk-e2e-local-node.yml` | Push-only on main — no concurrent runs expected |
+| `upptime.yml` | Scheduled uptime monitoring — no benefit to cancelling |
+
+**Workflows excluded from concurrency groups** (no overlapping runs):
+
+`deploy.yml`, `coordinate-release.yml`, `mainnet-checklist-status.yml`, `project-board.yml`, `sync-issues.yml`, `docs-changelog.yml` — these are `workflow_dispatch`, issue-triggered, or tag-triggered and do not produce redundant runs.
+
+The three reusable workflows (`reusable-cache-pnpm.yml`, `reusable-stellar-setup.yml`, `reusable-testnet-health.yml`) also omit `concurrency` — they run as `workflow_call` jobs inside the caller's run and inherit the caller's concurrency context.
+
 ## Workflow map
+
+The diagram below shows the topology of the core build, test, release and deploy
+workflows, grouped by the trigger that fires them, plus the `workflow_call` edges into the
+reusable workflows (dotted lines). A workflow can appear under more than one trigger. It is
+an overview, not a complete list: the [workflow inventory](#workflow-inventory-generated)
+covers every workflow and is checked against the files.
 
 ```mermaid
 flowchart TD
-  PushMain["push to `main`"] --> CI["`ci.yml`"]
-  PushMain --> Coverage["`coverage.yml`"]
-  PushMain --> CodeQL["`codeql.yml`"]
-  PushMain --> Snyk["`snyk.yml`"]
-  PushMain --> SDKE2E["`sdk-e2e-local-node.yml`"]
-  PushMain --> Upptime["`upptime.yml`"]
+  %% ---- Trigger sources ----
+  PushMain(["push → main"])
+  PushTags(["push → tags"])
+  PR(["pull_request"])
+  Sched(["schedule (cron)"])
+  Dispatch(["workflow_dispatch"])
+  Issues(["issues / PR closed"])
 
-  PullRequest["pull request events"] --> CI
-  PullRequest --> Coverage
-  PullRequest --> CodeQL
-  PullRequest --> Snyk
-  PullRequest --> PRTitle["`pr-title-lint.yml`"]
-  PullRequest --> SyncIssues["`sync-issues.yml`"]
-  PullRequest --> ProjectBoard["`project-board.yml`"]
+  %% ---- Reusable workflows (workflow_call callees) ----
+  subgraph Reusable["Reusable workflows (workflow_call)"]
+    RCache["reusable-cache-pnpm.yml"]
+    RHealth["reusable-testnet-health.yml"]
+    RStellar["reusable-stellar-setup.yml<br/>(cross-repo; unused locally)"]
+  end
 
-  IssueLabel["issue labeled"] --> ProjectBoard
-  IssueLabel --> SyncIssues
-  Schedule["scheduled run"] --> CodeQL
-  Schedule --> E2ENightly["`e2e-nightly.yml`"]
-  Schedule --> Snyk
-  Schedule --> Upptime
+  %% ---- push to main ----
+  PushMain --> CI["ci.yml"]
+  PushMain --> Coverage["coverage.yml"]
+  PushMain --> CodeQL["codeql.yml"]
+  PushMain --> Snyk["snyk.yml"]
+  PushMain --> Knip["knip.yml"]
+  PushMain --> SDKLocal["sdk-e2e-local-node.yml"]
+  PushMain --> Upptime["upptime.yml"]
+  PushMain --> Release["release.yml"]
+  PushMain --> DocsDeploy["docs-deploy.yml"]
+  PushMain --> DocsChangelog["docs-changelog.yml"]
+  PushMain --> CLIDocs["cli-docs.yml"]
+  PushMain --> SDKApiDocs["sdk-api-docs.yml"]
+  PushMain --> SDKBundle["sdk-bundle-size.yml"]
+  PushMain --> SDKBrowser["sdk-browser-tests.yml"]
+  PushMain --> E2E["e2e.yml"]
+  PushMain --> CLISmoke["cli-smoke.yml"]
 
-  WorkflowDispatch["manual dispatch"] --> Deploy["`deploy.yml`"]
-  WorkflowDispatch --> Upptime
+  %% ---- push tags ----
+  PushTags --> SDKRelease["sdk-release.yml"]
+  PushTags --> DocsChangelog
+
+  %% ---- pull_request ----
+  PR --> CI
+  PR --> Coverage
+  PR --> CodeQL
+  PR --> Snyk
+  PR --> Knip
+  PR --> PRTitle["pr-title-lint.yml"]
+  PR --> Changeset["changeset-check.yml"]
+  PR --> CLIDocs
+  PR --> SDKApiDocs
+  PR --> SDKBundle
+  PR --> SDKBrowser
+  PR --> E2E
+  PR --> CLISmoke
+  PR --> SDKRelease
+  PR --> DocsDeploy
+  PR --> ProjectBoard["project-board.yml"]
+
+  %% ---- schedule ----
+  Sched --> CodeQL
+  Sched --> Snyk
+  Sched --> E2ENightly["e2e-nightly.yml"]
+  Sched --> Upptime
+
+  %% ---- workflow_dispatch ----
+  Dispatch --> Deploy["deploy.yml"]
+  Dispatch --> Coordinate["coordinate-release.yml"]
+  Dispatch --> Upptime
+  Dispatch --> Release
+  Dispatch --> SDKRelease
+  Dispatch --> SDKLocal
+  Dispatch --> DocsChangelog
+  Dispatch --> Mainnet["mainnet-checklist-status.yml"]
+  Dispatch --> CLISmoke
+
+  %% ---- issues / PR closed ----
+  Issues --> SyncIssues["sync-issues.yml"]
+  Issues --> ProjectBoard
+  Issues --> Mainnet
+
+  %% ---- reusable-workflow call edges (workflow_call) ----
+  CI -. calls .-> RCache
+  CI -. calls .-> RHealth
+  CLIDocs -. calls .-> RCache
+  SDKApiDocs -. calls .-> RCache
+  SDKBundle -. calls .-> RCache
+  SDKLocal -. calls .-> RCache
+  Knip -. calls .-> RCache
+  Deploy -. calls .-> RHealth
 ```
 
 ### Dependency notes
 
-- There are no workflow-to-workflow `workflow_call` dependencies at the moment.
-- Several workflows share the same trigger source, especially `push` to `main`, `pull_request`, and scheduled cron runs.
+- **Workflow-to-workflow `workflow_call` dependencies do exist.** Six workflows call the
+  shared reusable workflows:
+  - `reusable-cache-pnpm.yml` is called by `ci.yml` (job `pnpm-cache`), `cli-docs.yml`,
+    `sdk-api-docs.yml`, `sdk-bundle-size.yml`, `sdk-e2e-local-node.yml`, and `knip.yml`.
+  - `reusable-testnet-health.yml` is called by `ci.yml` (job `testnet-health`) and
+    `deploy.yml` (gating the deploy on testnet health).
+  - `reusable-stellar-setup.yml` is defined for cross-repo reuse but is **not** currently
+    called by any workflow in this repository.
+- Several workflows share the same trigger source, especially `push` to `main`,
+  `pull_request`, and scheduled cron runs.
 - `project-board.yml` and `sync-issues.yml` act on repository metadata rather than code changes.
 - `deploy.yml` is intentionally manual and protected by GitHub Environments.
+- `release.yml` and `sdk-release.yml` both support `workflow_dispatch` for manual re-runs after failed publishes.
+- `codeql.yml` runs two parallel jobs: `analyze-ts` (JavaScript/TypeScript across all workspaces) and `analyze-rust` (Rust for `backend/`).
 
 ## Workflow reference
 
 ### `ci.yml`
-Reusable workflows reduce duplicated Stellar and pnpm setup across ILN repositories and keep cache keys consistent.
-
-## Deployment workflow
 
 - Trigger: `push` to `main` and every `pull_request`.
-- Jobs:
-  - `test`: runs `cargo test` for the Rust backend.
-  - `build`: builds the contract for `wasm32v1-none`.
-  - `lint`: runs `cargo clippy` and `cargo fmt --check`.
-  - `node-tests`: runs the workspace JavaScript tests with `pnpm test`.
-  - `node-coverage`: runs the JS test suite with coverage and checks for 80 percent minimum coverage.
-  - `sdk-types-sync`: builds the contract spec and verifies `sdk/src/generated/types.ts` is up to date.
-- Required secrets: none.
+- Reusable workflows: calls `reusable-cache-pnpm.yml` (job `pnpm-cache`, warms the pnpm
+  store for later jobs) and `reusable-testnet-health.yml` (job `testnet-health`, gates the
+  SDK testnet-integration job). A `changes` job runs `dorny/paths-filter` so downstream jobs
+  only execute when the relevant paths change.
+- Jobs (grouped):
+  - Rust/contract: `test` (`cargo test`), `build` (contract for `wasm32v1-none`), `lint`
+    (`cargo clippy` + `cargo fmt --check`).
+  - Node workspace: `node-tests` (`pnpm test`), `node-coverage` (JS coverage with an 80%
+    minimum), `sdk-types-sync` (rebuilds the contract spec and verifies the generated
+    `sdk/src/generated/types.ts` is current).
+  - SDK testnet: `sdk-testnet-integration` (runs when `testnet-health` reports healthy) with
+    `sdk-testnet-skipped` as the skipped-path counterpart.
+  - Core package: `core-install` → `core-format`/`core-lint`/`core-type-check` → `core-test`
+    → `core-build`, summarized by `core-summary`.
+  - Repo hygiene: `syncpack`, `validate-packages`, `no-foreign-lockfiles`,
+    `license-compliance`.
+  - Reporting: `report-test-results` and `notify-discord` (posts on failure).
+- Required secrets: none (Discord notification uses an optional webhook).
 - Expected runtime: medium to long. The Rust and SDK type-sync jobs are the slowest parts, so a full run is usually 10 to 30 minutes depending on cache hits.
 - Debugging tips:
   - Check whether the backend submodule was checked out. This workflow uses `submodules: recursive`.
@@ -211,21 +482,45 @@ Reusable workflows reduce duplicated Stellar and pnpm setup across ILN repositor
   - For SDK sync failures, run `pnpm generate:types` and compare the generated file.
   - If PR comments are missing, remember the failure-comment step only runs on pull requests.
 
+### `cli-smoke.yml`
+
+- Trigger: `push` to `main` and `pull_request` (both scoped to `cli/**`, `sdk/**`,
+  and the workflow file), plus manual `workflow_dispatch`.
+- Runners: GitHub-hosted matrix — `ubuntu-latest`, `macos-latest`, `windows-latest` (not the
+  self-hosted `namespace-profile-nursca` profile), so the CLI is exercised on all three OSes.
+- Jobs:
+  - `cli-smoke`: builds `@invoice-liquidity/cli` and its workspace deps, packs the CLI
+    together with its unpublished workspace dependency (`@iln/sdk`), installs the tarballs
+    globally in a clean environment, and runs `iln --version` and `iln --help` as smoke
+    tests. `fail-fast: false` so one OS failing still reports the others.
+- Required secrets: none.
+- Expected runtime: short to medium. Usually 3 to 8 minutes per OS (Windows is the slowest).
+- Debugging tips:
+  - Because the internal packages are unpublished, all three tarballs must be installed in a
+    single `npm install -g` so the `@iln/*` versions resolve from the sibling tarballs rather
+    than the registry.
+  - Reproduce locally with the manual fallback procedure in
+    [CONTRIBUTING.md](../CONTRIBUTING.md#cross-platform-cli-install-smoke-test).
+  - A `workspace:*` specifier leaking into the installed package usually means the CLI's
+    packaging (or `pnpm pack` version rewriting) regressed.
+
 ### `codeql.yml`
 
 - Trigger: `push` to `main`, `pull_request` targeting `main`, and a weekly Sunday schedule at 02:00 UTC.
 - Jobs:
-  - `analyze`: initializes CodeQL for `javascript-typescript` and uploads the analysis results.
+  - `analyze-ts`: initializes CodeQL for `javascript-typescript` with explicit `paths` covering `sdk`, `cli`, `indexer`, `notifications`, `frontend`, `docs`, `packages`, `examples`, `scripts`, `workers`, `contract-deployer`, `account-seeder`, and `tests`. Ignores `backend/`, markdown, `node_modules`, `dist`, and `coverage` directories.
+  - `analyze-rust`: initializes CodeQL for `rust` scoped to `backend/`. Checks out with `submodules: recursive` to ensure the Rust workspace is available.
 - Required secrets: none.
-- Expected runtime: medium. Usually 10 to 20 minutes, but the weekly scan can take longer on a cold runner.
+- Expected runtime: medium. Usually 10 to 20 minutes per job (they run in parallel). The weekly scan can take longer on a cold runner.
 - Debugging tips:
   - Look for checkout or language-initialization failures first.
-  - If CodeQL reports an analysis issue, reproduce locally by focusing on the JavaScript/TypeScript package that owns the file path.
+  - If CodeQL reports an analysis issue, reproduce locally by focusing on the package that owns the file path.
   - Confirm the repository has Actions permissions to upload security events.
+  - The TypeScript scan covers all pnpm workspaces (`sdk`, `cli`, `indexer`, `notifications`, `packages/*`, `docs`, `examples/*`) plus `frontend`, `workers`, `contract-deployer`, `account-seeder`, and `tests`.
 
 ### `coverage.yml`
 
-- Trigger: `push` to `main` and every `pull_request`.
+- Trigger: `push` to `main` and `pull_request` targeting `main`.
 - Jobs:
   - `coverage`: runs Rust coverage, SDK coverage, frontend coverage, and notifications coverage, then uploads the merged reports to Codecov.
 - Required secrets:
@@ -254,26 +549,49 @@ Reusable workflows reduce duplicated Stellar and pnpm setup across ILN repositor
 
 ### `e2e.yml`
 
-- Trigger: `push` and `pull_request`.
+- Trigger: `push` and `pull_request` to `main` or `dev` (path-filtered) plus `workflow_dispatch`.
 - Jobs:
-  - `e2e-tests`: starts a local Stellar node with Docker Compose, waits for RPC to come up, installs dependencies, and runs the end-to-end test suite.
+  - `e2e-tests`: starts a local Stellar node via `docker compose -f tests/e2e/docker-compose.yml up -d stellar-quickstart`, waits for the Soroban RPC, installs the Stellar CLI, builds the contract WASM, provisions a **real deployed contract** with `node scripts/provision-e2e-contract.mjs` (#1241 — no placeholder contract IDs, #1242), runs `vitest run tests/e2e` with a JSON reporter, and enforces the coverage gate `node scripts/check-e2e-coverage.mjs --report=.artifacts/e2e-results.json --scan-sources` (#1243). The JSON report is uploaded as the `e2e-coverage-evidence-<run_id>` artifact.
+- Scope: cross-package integration gate for `tests/e2e/`. The suite is **fail-closed** (#1244): an unreachable RPC or a missing contract ID fails the run with the recovery path instead of skipping. `E2E_ALLOW_SKIP` is never set here, and the gate fails if it is.
 - Required secrets: none.
-- Expected runtime: medium. Usually 10 to 20 minutes, depending on Docker startup and test length.
+- Expected runtime: medium. Usually 10 to 20 minutes (Rust + Stellar CLI installation and the contract build dominate).
+- Evidence: artifact `e2e-coverage-evidence-<run_id>` contains `.artifacts/e2e-results.json` (per-test status) and `.artifacts/e2e-output.txt` (console output). A healthy run has `skipped: 0`.
 - Debugging tips:
+  - Run the runbook in [docs/runbooks/e2e-prerequisites.md](./runbooks/e2e-prerequisites.md) — it lists every failure message the control can emit with its owner and recovery path.
   - Confirm Docker and Docker Compose are available on the runner or local machine.
-  - If the job appears to hang, inspect the local node logs and the `sleep 15` wait window.
-  - Run `docker compose up -d` and `npm run test:e2e` locally to isolate test failures.
+  - Reproduce locally: `docker compose -f tests/e2e/docker-compose.yml up -d stellar-quickstart`, `node scripts/provision-e2e-contract.mjs`, `pnpm test:e2e`.
+  - If the gate reports `missing-file` or `empty-file`, a required E2E file stopped running — check the `pnpm test:e2e` glob.
 
 ### `e2e-nightly.yml`
 
 - Trigger: scheduled daily at 00:00 UTC.
+- Guard: runs unconditionally (no repository variable gate).
 - Jobs:
-  - `e2e-tests`: same local node setup and end-to-end test run as `e2e.yml`.
+  - `e2e-tests`: full-stack E2E — initializes git submodules, starts a local Stellar node, waits for RPC with a health-check loop (up to 5 minutes), deploys contracts and seeds accounts, installs frontend dependencies, installs Playwright browsers, runs `npm run test:e2e` inside `frontend/` with mock API enabled, and uploads the Playwright report as an artifact.
+- Scope: **Comprehensive, frontend-integrated E2E.** Covers the full user journey including contract deployment, account seeding, and browser-based Playwright tests. This is the authoritative E2E coverage gate.
 - Required secrets: none.
-- Expected runtime: medium. Similar to `e2e.yml`.
+- Expected runtime: medium to long. Usually 15 to 30 minutes (Playwright browser install is slow).
 - Debugging tips:
-  - Treat it the same as the regular E2E workflow.
+  - Treat it the same as the regular E2E workflow but note it runs in `frontend/`, not the repo root.
   - If nightly runs fail but PR runs pass, compare environment drift, container image freshness, and Docker availability.
+  - Check the uploaded `e2e-report` artifact for Playwright traces and screenshots.
+
+### E2E Scope Split Summary
+
+| Aspect | `e2e.yml` (PR/push) | `e2e-nightly.yml` (scheduled) |
+| ------ | ------------------- | ----------------------------- |
+| Trigger | Push and PR to `main`/`dev` touching E2E paths | Daily at 00:00 UTC |
+| Gate | None — fail-closed: unreachable RPC or missing contract fails the run | Always runs |
+| Submodules | Not initialized | Initialized |
+| Contract deploy | Yes — a real contract via `scripts/provision-e2e-contract.mjs` | Yes (contract-deployer + account-seeder) |
+| Frontend tests | No (runs at repo root) | Yes (Playwright in `frontend/`) |
+| Test artifacts | `e2e-coverage-evidence-<run_id>` (results, coverage verdict, evidence bundle) | Playwright report uploaded |
+| Purpose | Cross-package integration gate with an evidence bundle | Full user-journey regression |
+
+**Why the split exists:** the PR/push run is the fail-closed integration gate for
+`tests/e2e/` against a locally provisioned contract, scoped by path filters so it only runs
+when E2E-relevant code changes. The nightly run adds what is too slow for every change:
+Playwright browser tests, the frontend, and account seeding.
 
 ### `pr-title-lint.yml`
 
@@ -310,7 +628,7 @@ Reusable workflows reduce duplicated Stellar and pnpm setup across ILN repositor
 - Debugging tips:
   - Verify the Docker Compose file still matches the ports the tests expect.
   - If Horizon never becomes reachable, inspect the container logs and the readiness loop.
-  - Run `pnpm --filter @invoice-liquidity/sdk test:e2e-local` after starting the Docker stack locally.
+  - Run `pnpm --filter @iln/sdk test:e2e-local` after starting the Docker stack locally.
 
 ### `snyk.yml`
 
@@ -402,13 +720,23 @@ End-to-end local node flow:
 docker compose -f tests/e2e/docker-compose.yml up -d
 ```
 
-The `e2e.yml` workflow currently invokes `npm run test:e2e` after bringing up the local node. If that script is missing in your checkout, treat that as a workflow/package mismatch and inspect the package that is supposed to own the command before relying on the test result.
+The `e2e.yml` workflow provisions a contract with `node scripts/provision-e2e-contract.mjs`
+and runs `pnpm test:e2e` (root `vitest.e2e.config.ts`) after bringing up the local node.
 
 For the SDK local-node suite used by `sdk-e2e-local-node.yml`, run:
 
 ```bash
-pnpm --filter @invoice-liquidity/sdk test:e2e-local
+pnpm --filter @iln/sdk test:e2e-local
 docker compose -f tests/e2e/docker-compose.yml down
+```
+
+Workflow policy and this page's inventory:
+
+```bash
+node scripts/check-workflow-policy.mjs            # policy + docs check
+node scripts/check-workflow-policy.mjs --write    # regenerate the inventory below
+node --test scripts/__tests__/workflow-policy.test.mjs
+actionlint                                        # workflow syntax and expressions
 ```
 
 PR title lint:
@@ -419,6 +747,77 @@ npx commitlint --config commitlint.config.js --edit /tmp/pr-title
 ```
 
 Security scans and code scanning are harder to reproduce exactly outside GitHub Actions, but you can still validate the project with the same package installs and test commands above before pushing.
+
+## Workflow inventory (generated)
+
+Every workflow in `.github/workflows/`, regenerated with
+`node scripts/check-workflow-policy.mjs --write` and verified on every pull request that
+touches a workflow. "Concurrency" is `cancel superseded` (`cancel-in-progress: true`),
+`queue` (a group without cancellation), or `—` (no group).
+
+<!-- workflows:begin -->
+| Workflow | Triggers | Top-level permissions | Concurrency |
+| -------- | -------- | --------------------- | ----------- |
+| [`alert-runbook-link-check.yml`](../.github/workflows/alert-runbook-link-check.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`bulk-issue-create.yml`](../.github/workflows/bulk-issue-create.yml) | `workflow_dispatch` | `issues: write` | — |
+| [`changeset-check.yml`](../.github/workflows/changeset-check.yml) | `pull_request` | `contents: read`, `pull-requests: write` | cancel superseded |
+| [`ci-summary.yml`](../.github/workflows/ci-summary.yml) | `workflow_run` | `contents: read`, `pull-requests: write` | cancel superseded |
+| [`ci.yml`](../.github/workflows/ci.yml) | `push`, `pull_request` | `contents: read`, `pull-requests: write` | cancel superseded |
+| [`cli-docs.yml`](../.github/workflows/cli-docs.yml) | `push`, `pull_request` | `contents: write` | cancel superseded |
+| [`cli-smoke.yml`](../.github/workflows/cli-smoke.yml) | `push`, `pull_request`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`codeql.yml`](../.github/workflows/codeql.yml) | `push`, `pull_request`, `schedule` | `contents: read` | cancel superseded |
+| [`coordinate-release.yml`](../.github/workflows/coordinate-release.yml) | `workflow_dispatch` | `contents: write`, `actions: write` | — |
+| [`coverage.yml`](../.github/workflows/coverage.yml) | `push`, `pull_request` | `contents: read` | cancel superseded |
+| [`cross-repo-sync.yml`](../.github/workflows/cross-repo-sync.yml) | `issues` | `contents: read` | — |
+| [`dependency-audit-escalation.yml`](../.github/workflows/dependency-audit-escalation.yml) | `schedule`, `workflow_dispatch`, `push` | `contents: read`, `issues: write` | — |
+| [`deploy.yml`](../.github/workflows/deploy.yml) | `workflow_dispatch` | `contents: read` | — |
+| [`docs-changelog.yml`](../.github/workflows/docs-changelog.yml) | `push`, `workflow_dispatch` | `contents: write` | — |
+| [`docs-deploy.yml`](../.github/workflows/docs-deploy.yml) | `push`, `pull_request` | `contents: read` | queue |
+| [`docs-link-check.yml`](../.github/workflows/docs-link-check.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`e2e-nightly.yml`](../.github/workflows/e2e-nightly.yml) | `schedule` | `contents: read` | queue |
+| [`e2e-scope.yml`](../.github/workflows/e2e-scope.yml) | `pull_request`, `push` | `contents: read` | cancel superseded |
+| [`e2e.yml`](../.github/workflows/e2e.yml) | `push`, `pull_request`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`gitleaks-reaudit.yml`](../.github/workflows/gitleaks-reaudit.yml) | `schedule`, `workflow_dispatch` | `contents: read` | — |
+| [`indexer-backup.yml`](../.github/workflows/indexer-backup.yml) | `schedule`, `workflow_dispatch` | `contents: read` | — |
+| [`indexer-migrations.yml`](../.github/workflows/indexer-migrations.yml) | `pull_request`, `push` | `contents: read` | — |
+| [`indexer-ops-docs.yml`](../.github/workflows/indexer-ops-docs.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`knip.yml`](../.github/workflows/knip.yml) | `pull_request`, `push` | `contents: read` | cancel superseded |
+| [`local-dev-docs.yml`](../.github/workflows/local-dev-docs.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`mainnet-checklist-status.yml`](../.github/workflows/mainnet-checklist-status.yml) | `issues`, `workflow_dispatch` | `contents: write`, `pull-requests: write`, `issues: read` | — |
+| [`mainnet-launch-evidence.yml`](../.github/workflows/mainnet-launch-evidence.yml) | `pull_request`, `workflow_dispatch` | `contents: read` | — |
+| [`mainnet-launch-readiness.yml`](../.github/workflows/mainnet-launch-readiness.yml) | `pull_request`, `schedule`, `workflow_dispatch` | `contents: read` | — |
+| [`malware-indicators.yml`](../.github/workflows/malware-indicators.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`monorepo-map-drift.yml`](../.github/workflows/monorepo-map-drift.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`mutation-testing.yml`](../.github/workflows/mutation-testing.yml) | `schedule`, `workflow_dispatch`, `pull_request` | `contents: read`, `pull-requests: write` | cancel superseded |
+| [`oracle-chaos.yml`](../.github/workflows/oracle-chaos.yml) | `schedule`, `pull_request`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`pr-title-lint.yml`](../.github/workflows/pr-title-lint.yml) | `pull_request` | `contents: read` | cancel superseded |
+| [`project-board.yml`](../.github/workflows/project-board.yml) | `issues`, `pull_request` | `issues: write` | — |
+| [`react-peer-contract.yml`](../.github/workflows/react-peer-contract.yml) | `pull_request`, `push`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`release.yml`](../.github/workflows/release.yml) | `push`, `workflow_dispatch` | `contents: read` | queue |
+| [`reproducible-builds.yml`](../.github/workflows/reproducible-builds.yml) | `push`, `pull_request`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`reusable-cache-pnpm.yml`](../.github/workflows/reusable-cache-pnpm.yml) | `workflow_call` | `contents: read` | — |
+| [`reusable-stellar-setup.yml`](../.github/workflows/reusable-stellar-setup.yml) | `workflow_call` | `contents: read` | — |
+| [`reusable-testnet-health.yml`](../.github/workflows/reusable-testnet-health.yml) | `workflow_call` | `{}` (none) | — |
+| [`reusable-workflow-selftest.yml`](../.github/workflows/reusable-workflow-selftest.yml) | `schedule`, `workflow_dispatch` | `contents: read` | — |
+| [`sdk-api-docs.yml`](../.github/workflows/sdk-api-docs.yml) | `push`, `pull_request` | `contents: write`, `pull-requests: write` | cancel superseded |
+| [`sdk-browser-tests.yml`](../.github/workflows/sdk-browser-tests.yml) | `push`, `pull_request` | `contents: read` | cancel superseded |
+| [`sdk-bundle-size.yml`](../.github/workflows/sdk-bundle-size.yml) | `push`, `pull_request` | `contents: read`, `pull-requests: write` | cancel superseded |
+| [`sdk-compat-matrix.yml`](../.github/workflows/sdk-compat-matrix.yml) | `push`, `pull_request`, `workflow_call`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`sdk-e2e-local-node.yml`](../.github/workflows/sdk-e2e-local-node.yml) | `push`, `workflow_dispatch` | `contents: read` | queue |
+| [`sdk-export-maps.yml`](../.github/workflows/sdk-export-maps.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`sdk-package-names.yml`](../.github/workflows/sdk-package-names.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`sdk-release-gates.yml`](../.github/workflows/sdk-release-gates.yml) | `pull_request`, `push`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`sdk-release.yml`](../.github/workflows/sdk-release.yml) | `push`, `pull_request`, `workflow_dispatch` | `contents: read` | queue |
+| [`sdk-support-windows.yml`](../.github/workflows/sdk-support-windows.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`security-docs.yml`](../.github/workflows/security-docs.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`semantic-release.yml`](../.github/workflows/semantic-release.yml) | `workflow_run` | `contents: write`, `issues: write`, `pull-requests: write` | queue |
+| [`snyk.yml`](../.github/workflows/snyk.yml) | `push`, `pull_request`, `schedule` | `contents: read` | cancel superseded |
+| [`sync-issues.yml`](../.github/workflows/sync-issues.yml) | `issues` | `contents: read` | — |
+| [`synthetic-canary.yml`](../.github/workflows/synthetic-canary.yml) | `schedule`, `workflow_dispatch` | `contents: read`, `issues: write` | queue |
+| [`upptime.yml`](../.github/workflows/upptime.yml) | `push`, `schedule`, `workflow_dispatch` | `contents: write`, `issues: write`, `pull-requests: write`, `statuses: write` | queue |
+| [`weekly-observability-digest.yml`](../.github/workflows/weekly-observability-digest.yml) | `schedule`, `workflow_dispatch` | `contents: write`, `pull-requests: read`, `issues: write` | — |
+| [`workflow-policy.yml`](../.github/workflows/workflow-policy.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+<!-- workflows:end -->
 
 ## Failure triage checklist
 

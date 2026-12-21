@@ -7,13 +7,25 @@ This guide explains how third-party developers (accounting tools, ERP systems, D
 ## Table of Contents
 1. [Authentication Patterns](#1-authentication-patterns)
 2. [Querying Invoice State](#2-querying-invoice-state)
-3. [Listening to Contract Events ([Horizon](glossary.md#horizon) Streaming)](#3-listening-to-contract-events-horizon-streaming)
+3. [Listening to Contract Events (Horizon Streaming)](#3-listening-to-contract-events-horizon-streaming)
 4. [Submitting Invoices Programmatically](#4-submitting-invoices-programmatically)
 5. [Building a Custom LP Dashboard](#5-building-a-custom-lp-dashboard)
 6. [Handling Multi-Token Precision](#6-handling-multi-token-precision)
-7. [[Horizon](glossary.md#horizon) API Rate Limits & Best Practices](#7-horizon-api-rate-limits--best-practices)
+7. [Horizon API Rate Limits & Best Practices](#7-horizon-api-rate-limits--best-practices)
 
 ---
+
+## Before you begin: cold-validation notes
+
+This guide was written to be followed by a developer with no prior ILN context. The most common friction points from a fresh external integration pass are:
+
+- package names and import paths must match the repo exactly (`@iln/sdk` rather than older naming variants);
+- a funded Stellar testnet account is required before invoking any contract call;
+- RPC endpoints and contract IDs must be verified against the current network target;
+- streaming event consumers need an event filter and a ledger cursor; and
+- the guide assumes the integrator has already configured a local or testnet secret key environment.
+
+The guidance below is structured to remove that ambiguity and should be followed in order from setup to event subscription to submission.
 
 ## 1. Authentication Patterns
 
@@ -35,10 +47,10 @@ ILN supports two primary transaction signing models depending on the environment
 
 ### Via TypeScript SDK
 
-Use the `@invoice-liquidity/sdk` to query details of any invoice by ID:
+Use the `@iln/sdk` to query details of any invoice by ID:
 
 ```typescript
-import { ILNSdk, ILN_TESTNET } from "@invoice-liquidity/sdk";
+import { ILNSdk, ILN_TESTNET } from "@iln/sdk";
 
 // Initialize SDK
 const sdk = new ILNSdk({
@@ -85,9 +97,9 @@ stellar contract invoke \
 
 ---
 
-## 3. Listening to Contract Events ([Horizon](glossary.md#horizon) Streaming)
+## 3. Listening to Contract Events (Horizon Streaming)
 
-Instead of polling, third-party applications should subscribe to [Soroban](glossary.md#soroban) events using the Horizon streaming API or the RPC server `/events` endpoint.
+Instead of polling, third-party applications should subscribe to [Soroban](glossary.md#soroban) events using the [Horizon](glossary.md#horizon) streaming API or the RPC server `/events` endpoint.
 
 ### Horizon SSE Event Stream Example (TypeScript)
 
@@ -95,7 +107,7 @@ Use the `@stellar/stellar-sdk` to stream event records matching the ILN contract
 
 ```typescript
 import { rpc } from "@stellar/stellar-sdk";
-import { ILN_TESTNET } from "@invoice-liquidity/sdk";
+import { ILN_TESTNET } from "@iln/sdk";
 
 const server = new rpc.Server(ILN_TESTNET.rpcUrl);
 
@@ -146,7 +158,7 @@ startEventStream();
 ### Client-Side (Freighter Wallet)
 
 ```typescript
-import { ILNSdk, ILN_TESTNET, createFreighterSigner } from "@invoice-liquidity/sdk";
+import { ILNSdk, ILN_TESTNET, createFreighterSigner } from "@iln/sdk";
 
 const sdk = new ILNSdk({
   ...ILN_TESTNET,
@@ -168,7 +180,7 @@ async function submitUserInvoice() {
 ### Server-Side (Keypair Signer)
 
 ```typescript
-import { ILNSdk, ILN_TESTNET, createKeypairSigner } from "@invoice-liquidity/sdk";
+import { ILNSdk, ILN_TESTNET, createKeypairSigner } from "@iln/sdk";
 
 const sdk = new ILNSdk({
   ...ILN_TESTNET,
@@ -212,7 +224,7 @@ For DeFi aggregators and [Liquidity Providers (LPs)](glossary.md#lp-liquidity-pr
 ### Querying & Yield Computations
 
 ```typescript
-import { ILNSdk, ILN_TESTNET } from "@invoice-liquidity/sdk";
+import { ILNSdk, ILN_TESTNET } from "@iln/sdk";
 
 const sdk = new ILNSdk(ILN_TESTNET);
 
@@ -287,9 +299,9 @@ console.log(toBaseUnits("100.50", "XLM"));  // 1005000000n
 
 ---
 
-## 7. [Horizon](glossary.md#horizon) API Rate Limits & Best Practices
+## 7. Horizon API Rate Limits & Best Practices
 
-Public Horizon endpoints enforce rate limits to maintain network stability.
+Public [Horizon](glossary.md#horizon) endpoints enforce rate limits to maintain network stability.
 
 ### Key Guidelines
 

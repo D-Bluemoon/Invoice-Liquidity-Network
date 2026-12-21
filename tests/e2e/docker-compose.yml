@@ -2,13 +2,18 @@ version: '3.8'
 services:
   stellar-quickstart:
     image: stellar/quickstart:latest
+    # Without a network flag quickstart joins *testnet* (its start script
+    # defaults NETWORK to testnet), so RPC never reports a local ledger and the
+    # suites' "Standalone Network ; February 2017" passphrase and Friendbot do
+    # not match. --local runs the standalone network the E2E suites expect.
+    command: --local --enable core,horizon,rpc
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - '8000:8000'
     environment:
-      - "QUICKSTART_HTTP_PORT=8000"
+      - 'QUICKSTART_HTTP_PORT=8000'
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/" ]
+      test: ['CMD', 'curl', '-f', 'http://localhost:8000/']
       interval: 5s
       timeout: 2s
       retries: 12

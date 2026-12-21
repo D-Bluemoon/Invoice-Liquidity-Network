@@ -1,0 +1,18 @@
+{
+  "name": "@iln/sdk-integration-tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "vitest"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.5",
+    "typescript": "^5.2.2",
+    "@iln/sdk": "workspace:*"
+  }
+}

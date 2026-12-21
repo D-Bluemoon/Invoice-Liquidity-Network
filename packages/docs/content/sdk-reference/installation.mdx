@@ -10,16 +10,17 @@ The ILN SDK provides a typed interface for interacting with the protocol from Ja
 ## Installation
 
 ```bash
-npm install @invoice-liquidity/sdk
+npm install @iln/sdk
 # or
-yarn add @invoice-liquidity/sdk
+yarn add @iln/sdk
 # or
-pnpm add @invoice-liquidity/sdk
+pnpm add @iln/sdk
+```
 
+## Quick Start
 
-
-Quick Start
-import { ILNClient } from '@invoice-liquidity/sdk';
+```typescript
+import { ILNClient } from '@iln/sdk';
 import { Networks } from '@stellar/stellar-sdk';
 
 const client = new ILNClient({
@@ -41,19 +42,22 @@ const invoiceId = await client.submitInvoice({
 });
 
 console.log('Invoice submitted:', invoiceId);
+```
 
+## Configuration
 
-Configuration
-Network Options
+### Network Options
+
 | Network | RPC URL                               | Contract ID                                                |
 | ------- | ------------------------------------- | ---------------------------------------------------------- |
 | Testnet | `https://soroban-testnet.stellar.org` | `CCPASLHKRFBMVV5PZG3LKDGKFEDXZMB5U7DK42CVLUVWCMUCSRPVBIMO` |
 | Mainnet | `https://soroban-rpc.stellar.org`     | Coming soon                                                |
 
+### Browser vs Node.js
 
-Browser vs Node.js
+```typescript
 // Browser (with Freighter wallet)
-import { ILNClient } from '@invoice-liquidity/sdk';
+import { ILNClient } from '@iln/sdk';
 
 const client = new ILNClient({
   network: Networks.TESTNET,
@@ -62,7 +66,7 @@ const client = new ILNClient({
 });
 
 // Node.js (with secret key)
-import { ILNClient } from '@invoice-liquidity/sdk';
+import { ILNClient } from '@iln/sdk';
 import { Keypair } from '@stellar/stellar-sdk';
 
 const keypair = Keypair.fromSecret('S...');
@@ -71,20 +75,17 @@ const client = new ILNClient({
   contractId: '...',
   wallet: keypair,
 });
+```
 
+### TypeScript Support
 
-TypeScript Support
 The SDK is written in TypeScript and includes full type definitions:
-import type { 
-  Invoice, 
-  InvoiceStatus, 
-  SubmitInvoiceParams,
-  FundInvoiceParams 
-} from '@invoice-liquidity/sdk';
 
+```typescript
+import type { Invoice, InvoiceStatus, SubmitInvoiceParams, FundInvoiceParams } from '@iln/sdk';
+```
 
+## Next Steps
 
-Next Steps
-Read the API Reference for detailed method documentation
-Learn about Error Handling patterns
-Check the Frontend Guide for React integration
+- Read the [API Reference](/sdk-reference/api-reference) for detailed method documentation
+- Check the [Frontend Guide](/frontend-guide/integration) for React integration

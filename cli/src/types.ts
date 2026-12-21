@@ -1,4 +1,4 @@
-export type SupportedNetwork = "testnet" | "mainnet" | "standalone";
+export type SupportedNetwork = 'testnet' | 'mainnet' | 'standalone';
 
 export interface ResolvedConfig {
   contractId: string;
@@ -7,6 +7,10 @@ export interface ResolvedConfig {
   networkPassphrase: string;
   rpcUrl: string;
   tokenId?: string;
+  /** Version pinning. */
+  requiredVersion?: string;
+  /** Whether update notifications are enabled. */
+  autoUpdate?: boolean;
 }
 
 export interface FileConfig {
@@ -18,6 +22,14 @@ export interface FileConfig {
   tokenId?: string;
 }
 
+/**
+ * Invoice as consumed by the CLI.
+ *
+ * This is a CLI-specific projection of @iln/shared's Invoice. It omits
+ * contract-only fields (token, submitterReputation, referralCode, auction
+ * fields) and uses `status: string` (not the full InvoiceStatus union) for
+ * forward-compatibility with future on-chain statuses.
+ */
 export interface Invoice {
   amount: bigint;
   amountFunded: bigint;
@@ -33,7 +45,7 @@ export interface Invoice {
 }
 
 export interface ListedInvoice extends Invoice {
-  role: "freelancer" | "payer" | "funder";
+  role: 'freelancer' | 'payer' | 'funder';
 }
 
 export interface ProtocolConfig {

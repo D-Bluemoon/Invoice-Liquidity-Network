@@ -1,5 +1,11 @@
 # ILN Indexer Data Model
 
+## Cache freshness
+
+The optional Redis cache in [`indexer/src/cache.ts`](../indexer/src/cache.ts) has one fixed duration: invoice records and invoice-list results default to **30 seconds** (`INVOICE_TTL_SECONDS`). Callers may pass a different TTL to `cacheSet`; the indexer defines no other fixed cache-duration constants.
+
+Invoice mutations invalidate both `invoice:{id}` and all `invoices:*` list entries. Cache failures are non-fatal and fall back to database reads, so cache presence is not a consistency guarantee.
+
 This document describes the on-chain data model for third-party indexers (The Graph, custom Postgres, SQLite) that want to index Invoice Liquidity Network (ILN) contract state.
 
 ---
@@ -10,9 +16,34 @@ This document describes the on-chain data model for third-party indexers (The Gr
 2. [Invoice State Machine](#invoice-state-machine)
 3. [Events and State Transitions](#events-and-state-transitions)
 4. [Reputation Computation](#reputation-computation)
-5. [Handling Ledger Finality (no reorgs)](#handling-ledger-finality-no-reorgs)
+5. [Cursor, replay, and ledger rewind behavior](#cursor-replay-and-ledger-rewind-behavior)
 6. [Recommended Indexer Schema (ERD)](#recommended-indexer-schema-erd)
 7. [Worked Examples](#worked-examples)
+
+---
+
+## Two indexer packages — data model scope
+
+This document describes the canonical on-chain data model as implemented by
+`indexer/` (`iln-indexer`), the **production deployment service** that polls
+the Soroban RPC. All field types, event names, and schema examples below
+reflect that package.
+
+A separate utility library, `packages/indexer/` (`@iln/indexer`), also exists.
+It reads from the **Horizon REST API** rather than the Soroban RPC and uses a
+different event-type vocabulary. The table below maps between the two:
+
+| On-chain action | `indexer/` (this doc) | `@iln/indexer` (`packages/indexer/`) |
+|---|---|---|
+| Invoice submitted | `submitted` | `InvoiceCreated` |
+| Invoice funded | `funded` | `InvoiceFunded` |
+| Invoice paid | `paid` | `InvoiceRepaid` |
+| Invoice defaulted | `defaulted` | `InvoiceDefaulted` |
+
+`@iln/indexer` does not persist data — it is a stateless client wrapper. The
+schema, cursor model, and worked examples below apply only to `indexer/`.
+See [`docs/indexer/README.md`](./indexer/README.md) for a full comparison of
+the two packages.
 
 ---
 
@@ -193,22 +224,59 @@ GROUP BY payer;
 
 ---
 
-## Handling Ledger Finality (no reorgs)
+## Cursor, replay, and ledger rewind behavior
 
-**Stellar has no chain reorganizations.** Once a ledger is closed and the Soroban RPC reports it as `CLOSED`, it is final. There is no concept of a "deep enough confirmation depth" as with EVM chains.
+The live poller uses `indexer/src/db.ts` and `indexer/src/poller.ts` as the
+source of truth. It applies a configurable confirmation-depth policy and has
+explicit rollback behavior when the RPC-reported latest ledger falls below its
+stored cursor. Treat a closed-ledger rewind as a recovery condition: do not
+assume this service never rewinds its local view.
 
-Implications for indexers:
+The `cursor` table stores one last-processed **ledger sequence** and update
+timestamp. It does not store an RPC pagination token. RPC page cursors exist
+only during a polling cycle. On restart the poller starts from the stored
+ledger, re-scans the boundary, and deduplicates already-seen events by event
+ID. An explicit `START_LEDGER` only applies to an empty database. With no
+stored or configured start, it begins 1,000 ledgers behind the RPC tip (minimum
+ledger 1).
 
-| EVM concern | Stellar equivalent | Action |
-|-------------|-------------------|--------|
-| Reorg → undo state | Does not happen | No rollback logic needed |
-| Uncle blocks | Not applicable | — |
-| Pending mempool | Transactions are PENDING until ledger close | Track status `PENDING` vs `CLOSED` |
-| Safe/finalized heads | Soroban `getLatestLedger()` is always final | Poll from latest ledger safely |
+The active confirmation policy defers events it considers unconfirmed. On
+normal progress the persisted cursor advances to the highest processed event
+or confirmed tip; the overlap and event-ID key make repeated polling safe.
+`setCursorLedger()` rejects a backward move in normal operation. Rollback is
+the sole authorized rewind path.
 
-### Cursor-Based Polling
+### Live SQLite schema
 
-Persist the last processed ledger sequence in a `cursor` table to resume after restarts:
+`createDb()` in `indexer/src/db.ts` creates and migrates these operational
+tables (the SQL below is a field summary, not a replacement migration):
+
+| Table | Live fields | Purpose |
+|---|---|---|
+| `invoices` | `id`, `freelancer`, `payer`, `amount`, `due_date`, `discount_rate`, `status`, `funder`, `funded_at`, `created_at`, `updated_at` | Latest fetched invoice state; amounts are text. |
+| `events` | `event_id` (primary key), `event_type`, `invoice_id`, `ledger`, `ledger_closed_at`, `created_at` | Deduplication and event history. There is no declared foreign key to `invoices`. |
+| `cursor` | `id` (constrained to 1), `last_ledger`, `updated_at` | Poll resume position. |
+| `fork_decisions` | `id`, `detected_at`, `from_ledger`, `to_ledger`, `tip_ledger`, `status`, `recovery_attempts`, `events_removed`, `invoices_affected`, `resolved_at` | Durable recovery progress. |
+| `reorg_quarantine` | `id`, `decision_id`, `from_ledger`, `to_ledger`, `reason`, `error_details`, `quarantined_at` | Failed/exhausted recovery records. |
+
+The poller records a fork decision before rollback. `rollbackToLedger()`
+transactionally removes events above the target, restores or deletes affected
+invoice rows, and rewinds the cursor. If recovery is interrupted, the next
+poll resumes the pending decision. Recovery is bounded; after three failed
+attempts it quarantines the decision. A poll with repeated tip regressions is
+also bounded and surfaces an error; the scheduled polling loop logs the error
+and retries on its next tick.
+
+`processEvent()` first checks `event_id`, fetches current invoice state from
+RPC (up to three attempts), then applies the event and invoice update in one
+SQLite transaction. An RPC failure leaves the cursor unadvanced for that
+event and the next poll replays it. Duplicate IDs are ignored. Unknown event
+types are skipped. This is idempotent event/state persistence, not a guarantee
+that RPC data is fresh or that downstream GraphQL notifications are exactly
+once.
+
+The following SQL illustrates the operational tables; additional indexes and
+the `recovery_attempts` compatibility migration are omitted:
 
 ```sql
 CREATE TABLE IF NOT EXISTS cursor (
@@ -216,9 +284,41 @@ CREATE TABLE IF NOT EXISTS cursor (
   last_ledger  INTEGER NOT NULL DEFAULT 0,
   updated_at   INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS fork_decisions (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  detected_at       INTEGER NOT NULL,
+  from_ledger       INTEGER NOT NULL,
+  to_ledger         INTEGER NOT NULL,
+  tip_ledger        INTEGER NOT NULL,
+  status            TEXT    NOT NULL,
+  recovery_attempts INTEGER NOT NULL DEFAULT 0,
+  events_removed    INTEGER NOT NULL DEFAULT 0,
+  invoices_affected INTEGER NOT NULL DEFAULT 0,
+  resolved_at       INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS reorg_quarantine (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  decision_id    INTEGER NOT NULL,
+  from_ledger    INTEGER NOT NULL,
+  to_ledger      INTEGER NOT NULL,
+  reason         TEXT    NOT NULL,
+  error_details  TEXT,
+  quarantined_at INTEGER NOT NULL
+);
 ```
 
-On startup, query `last_ledger` and resume polling from `last_ledger + 1`. Since Stellar has no reorgs, you never need to rewind.
+#### Rewind and fork replacement behavior
+
+1. **Tip Rewind Detection**: When `latestKnownLedger < stored`, the poller detects a tip rewind.
+2. **Fork Replacement Persistence**: A `fork_decisions` entry is recorded (`status: 'in_progress'`) prior to rollback for restart safety.
+3. **Removed Event Rollback**: Events with `ledger > targetLedger` are deleted. Invoices created exclusively on the abandoned fork are deleted, and invoices with prior history are restored to their last valid state (`Pending`, `Funded`, etc.).
+4. **Idempotent Replay**: Event application and invoice mutation are executed atomically within SQLite transactions (`applyEventWithInvoice`), ensuring safe replay and restart behavior without state corruption or duplication.
+5. **Incomplete Reorg Quarantine**: In-progress fork decisions track `recovery_attempts`. If rollback fails or exhausts `MAX_REORG_RECOVERY_ATTEMPTS` (3), the decision is transitioned to `'quarantined'` and recorded in `reorg_quarantine`, preventing poller crash loops.
+6. **Cursor Monotonicity Invariants**: `setCursorLedger` guarantees that the stored cursor cannot regress during normal forward indexing. Rewinds are strictly rejected outside of authorized rollback operations.
+7. **Property-Based Verification**: Random property tests (`fast-check`) continuously verify cursor monotonicity, replay idempotency, rollback boundedness, and quarantine isolation under high permutations of inputs.
+8. **Confirmation policy**: Unconfirmed events are deferred according to the active policy. The confirmation depth is configurable; it is not a Stellar protocol constant.
 
 ---
 
@@ -275,7 +375,7 @@ CREATE INDEX idx_events_invoice_id   ON events(invoice_id);
 CREATE INDEX idx_events_ledger       ON events(ledger);
 ```
 
-### Postgres Schema (production)
+### Postgres Schema (recommended translation)
 
 ```sql
 CREATE TABLE invoices (
@@ -401,5 +501,12 @@ This document was derived from:
 - [`indexer/src/types.ts`](../indexer/src/types.ts) — canonical type definitions
 - [`indexer/src/db.ts`](../indexer/src/db.ts) — reference SQLite schema and query patterns
 - [`indexer/src/processor.ts`](../indexer/src/processor.ts) — event processing and deduplication logic
+
+> **Note on `packages/indexer/`:** The `@iln/indexer` utility library
+> (`packages/indexer/src/types.ts`) defines its own `ILNEventType` and
+> `ContractEvent` types that differ from the types above. Those types reflect
+> the Horizon API payload shape, not the Soroban RPC shape. Do not use
+> `packages/indexer/src/types.ts` as a reference for the on-chain data model
+> described here.
 
 Contact the smart contract team to verify any discrepancies between this document and the deployed contract.

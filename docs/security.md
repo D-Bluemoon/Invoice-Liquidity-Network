@@ -1,55 +1,29 @@
 # Security
 
-## Package Provenance (SLSA Level 3)
+> **This page has moved.** The canonical vulnerability-reporting policy — supported versions,
+> how to report, vulnerability classes, severity, and response timelines — now lives in the
+> repository root [`SECURITY.md`](../SECURITY.md).
 
-All ILN npm packages (`@invoice-liquidity/sdk`, `@invoice-liquidity/cli`) are published with [SLSA Level 3](https://slsa.dev/spec/v1.0/levels#build-l3) provenance attestations. This proves each release was built by the `Release` GitHub Actions workflow from this repository — not from a developer's local machine.
+For the SDK's trust boundaries — what it validates, what it delegates to Freighter and
+Soroban RPC, and what integrators must protect themselves — see the
+**[SDK Trust Model](./sdk-trust-model.md)**. Sibling repos link the same document from
+their `SECURITY.md` files; the cross-repo snippets live in
+[Cross-repo SDK Trust Model visibility](./sdk-trust-model-cross-repo.md).
 
-### How it works
+For broader security practices (integrator guidance, node-operator hardening, package
+provenance verification, audit information, and general incident response), see the
+[Security Guide](./security-guide.md).
 
-1. The `Release` workflow calls `npm publish --provenance`, which generates a signed attestation linking the package tarball to the exact commit and workflow run that produced it.
-2. The attestation is stored in the [GitHub Artifact Attestations](https://github.com/Invoice-Liquidity-Network/Invoice-Liquidity-Network/attestations) ledger and referenced in the `_attestations` field on the npm package page.
+For operational incident handling procedures across SDK, indexer, oracle, and notifications services, see the
+[Incident Response Runbook](./incident-response.md).
 
-### Verifying provenance
+For the protocol-level attack surface analysis, see the [Threat Model](./threat-model.md).
 
-#### Via npm (quickest)
+The [Vulnerability Disclosure Policy](./vulnerability-disclosure.md) is a
+reporter-facing summary; the repository root [`SECURITY.md`](../SECURITY.md)
+remains the single canonical policy. If the GitHub private reporting page
+returns 404 or the documented email is unavailable, use the
+[private security channel request](../.github/ISSUE_TEMPLATE/security-private-channel.md)
+described in `SECURITY.md`.
 
-```bash
-npm audit signatures @invoice-liquidity/sdk
-```
-
-Expected output:
-
-```
-audited 1 package in Xs
-1 package has a verified registry signature
-1 package has a verified attestation
-```
-
-#### Via GitHub CLI
-
-```bash
-gh attestation verify \
-  $(npm pack @invoice-liquidity/sdk --dry-run 2>/dev/null | tail -1) \
-  --repo Invoice-Liquidity-Network/Invoice-Liquidity-Network
-```
-
-Or for a tarball you've already downloaded:
-
-```bash
-# 1. Download the tarball
-npm pack @invoice-liquidity/sdk
-
-# 2. Verify the attestation against the source repo
-gh attestation verify invoice-liquidity-sdk-*.tgz \
-  --repo Invoice-Liquidity-Network/Invoice-Liquidity-Network
-```
-
-A successful verification prints the attestation details, including the workflow run URL and the exact commit SHA used to build the package.
-
-#### Via the npm website
-
-Open the package page on npmjs.com (e.g. [npmjs.com/package/@invoice-liquidity/sdk](https://www.npmjs.com/package/@invoice-liquidity/sdk)) and look for the **Provenance** section, which links directly to the GitHub Actions run and the signed SLSA attestation bundle.
-
-### Reporting vulnerabilities
-
-Please see [SECURITY.md](../SECURITY.md) at the repository root for how to report security vulnerabilities privately.
+This stub is kept so existing links to `docs/security.md` continue to resolve.

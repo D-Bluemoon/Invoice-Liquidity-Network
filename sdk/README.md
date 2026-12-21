@@ -1,12 +1,28 @@
 # `@iln/sdk`
 
+> This is the **stable, recommended SDK** for integrators. `packages/sdk`
+> (`@iln/sdk-next`) is an experimental, modular/browser-first rewrite that
+> hasn't reached feature parity yet — see
+> [`docs/sdk-next-migration.md`](../docs/sdk-next-migration.md) for the full
+> comparison and current status.
+
 [![npm version](https://img.shields.io/npm/v/@iln/sdk)](https://www.npmjs.com/package/@iln/sdk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/Invoice-Liquidity-Network/Invoice-Liquidity-Network/actions/workflows/ci.yml/badge.svg)](https://github.com/Invoice-Liquidity-Network/Invoice-Liquidity-Network/actions/workflows/ci.yml)
 
 Typed JavaScript and TypeScript SDK for the Invoice Liquidity Network Soroban contract on Stellar.
 
+New to ILN terminology? See the protocol [glossary](../docs/glossary.md) for Stellar, invoice factoring, and security terms used by the SDK.
+
 By participating in this project, you agree to abide by our [Code of Conduct](../CODE_OF_CONDUCT.md).
+
+## Supported Node.js versions
+
+The SDK supports **Node.js 20.x and 22.x** (active LTS lines) — matching the
+`"engines": { "node": ">=20" }` field in `package.json`. Every push and pull
+request runs the SDK test suite against Node.js 20 and 22 via the `sdk-node-matrix`
+job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Newer Node.js
+versions are expected to work but are not part of the guaranteed compatibility matrix.
 
 ## Quick Start
 
@@ -35,7 +51,7 @@ npm install @iln/sdk
 ### Browser + Freighter
 
 ```ts
-import { ILNSdk, ILN_TESTNET, createFreighterSigner } from "@invoice-liquidity/sdk";
+import { ILNSdk, ILN_TESTNET, createFreighterSigner } from "@iln/sdk";
 
 const sdk = new ILNSdk({
   ...ILN_TESTNET,
@@ -66,7 +82,7 @@ console.log(invoice.status);
 ### Node.js
 
 ```ts
-import { ILNSdk, ILN_TESTNET, createKeypairSigner } from "@invoice-liquidity/sdk";
+import { ILNSdk, ILN_TESTNET, createKeypairSigner } from "@iln/sdk";
 
 const sdk = new ILNSdk({
   ...ILN_TESTNET,
@@ -91,7 +107,7 @@ Defaults:
 - `timeoutMs`: fallback default for all categories when operation-specific values are not supplied
 
 ```ts
-import { ILNSdk, ILN_TESTNET, TimeoutError } from "@invoice-liquidity/sdk";
+import { ILNSdk, ILN_TESTNET, TimeoutError } from "@iln/sdk";
 
 const sdk = new ILNSdk({
   ...ILN_TESTNET,
@@ -186,7 +202,7 @@ interface Invoice {
 The SDK provides a `NotificationsClient` to programmatically manage your invoice notification subscriptions.
 
 ```ts
-import { NotificationsClient, NotificationTrigger } from "@invoice-liquidity/sdk";
+import { NotificationsClient, NotificationTrigger } from "@iln/sdk";
 
 const notifications = new NotificationsClient("http://localhost:4001");
 
@@ -194,7 +210,13 @@ const notifications = new NotificationsClient("http://localhost:4001");
 const emailSub = await notifications.subscribeEmail(
   "G...",
   "user@example.com",
-  [NotificationTrigger.InvoiceFunded, NotificationTrigger.InvoiceSettled]
+  [
+    NotificationTrigger.InvoiceSubmitted,
+    NotificationTrigger.InvoiceFunded,
+    NotificationTrigger.PaymentReceived,
+    NotificationTrigger.DisputeOpened,
+    NotificationTrigger.InvoiceDefaulted,
+  ]
 );
 
 // Subscribe to webhook
@@ -211,9 +233,22 @@ console.log(testResult.success); // true
 // List subscriptions
 const subs = await notifications.listSubscriptions("G...");
 
+// Render and persist a lifecycle notification locally
+const record = notifications.handleInvoiceEvent({
+  eventId: "evt-123",
+  type: "disputed",
+  invoice: { id: 42, amount: "10000000", payer: "GPAYER..." },
+});
+console.log(record.subject);  // "Invoice #42 dispute opened"
+console.log(notifications.notifications.list());
+
 // Unsubscribe
 await notifications.unsubscribe(emailSub.id);
 ```
+
+`NotificationTrigger` covers invoice submitted, funded, payment received,
+defaulted, and dispute opened, plus the due-soon/overdue schedule triggers.
+`InvoiceSettled` remains a legacy alias for `invoice_paid`.
 
 ## Analytics (opt-in)
 
