@@ -4,14 +4,6 @@ on:
   schedule:
     - cron: '0 0 * * *'
 
-# Least-privilege: read code to run the nightly E2E suite.
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   e2e-tests:
     runs-on: ubuntu-latest
@@ -25,8 +17,14 @@ jobs:
       - name: Start Local Stellar Node
         run: docker compose up -d stellar-node
 
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "9.0.0"
 
       - name: Wait for Stellar RPC
         run: |
@@ -44,15 +42,6 @@ jobs:
 
       - name: Deploy contracts and seed accounts
         run: docker compose up --remove-orphans contract-deployer account-seeder
-        env:
-          FREELANCER_COUNT: '3'
-          PAYER_COUNT: '2'
-          FUNDER_COUNT: '2'
-          INVOICES_PER_FREELANCER: '4'
-          FUNDED_INVOICE_COUNT: '2'
-          FIRST_INVOICE_ID: '1'
-          INVOICE_AMOUNT_BASE: '1000000'
-          INVOICE_AMOUNT_STEP: '250000'
 
       - name: Install Frontend Dependencies
         working-directory: frontend
@@ -66,7 +55,7 @@ jobs:
         working-directory: frontend
         run: npm run test:e2e
         env:
-          NEXT_PUBLIC_API_MOCKING: 'enabled'
+          NEXT_PUBLIC_API_MOCKING: "enabled"
 
       - name: Upload test results
         if: always()

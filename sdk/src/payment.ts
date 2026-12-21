@@ -1,4 +1,3 @@
-import { InvalidStateError, NotFoundError, ValidationError } from './errors';
 /**
  * Payment processing module for the ILN SDK (#593).
  *
@@ -9,12 +8,12 @@ import { InvalidStateError, NotFoundError, ValidationError } from './errors';
 // ── Types ──────────────────────────────────────────────────────────────────
 
 export type PaymentStatus =
-  | 'pending'
-  | 'scheduled'
-  | 'processing'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+  | "pending"
+  | "scheduled"
+  | "processing"
+  | "completed"
+  | "failed"
+  | "cancelled";
 
 export interface TokenAmount {
   tokenId: string;
@@ -24,6 +23,7 @@ export interface TokenAmount {
 
 export interface PartialPaymentParams {
   invoiceId: bigint;
+  address?: string;
   /** Amount to pay in this installment (in smallest token units). */
   amount: bigint;
   tokenId: string;
@@ -33,6 +33,7 @@ export interface PartialPaymentParams {
 
 export interface MultiTokenPaymentParams {
   invoiceId: bigint;
+  address?: string;
   /** Token amounts to combine for this payment. */
   tokens: TokenAmount[];
   /** Optional memo to attach to the payment transaction. */
@@ -42,6 +43,7 @@ export interface MultiTokenPaymentParams {
 export interface ScheduledPayment {
   id: string;
   invoiceId: bigint;
+  address?: string;
   tokenId: string;
   amount: bigint;
   scheduledAt: string;
@@ -57,6 +59,7 @@ export interface ScheduledPayment {
 
 export interface SchedulePaymentParams {
   invoiceId: bigint;
+  address?: string;
   tokenId: string;
   amount: bigint;
   executeAt: number | Date;
@@ -66,7 +69,8 @@ export interface SchedulePaymentParams {
 export interface PaymentRecord {
   id: string;
   invoiceId: bigint;
-  type: 'partial' | 'full' | 'multi-token' | 'scheduled';
+  address?: string;
+  type: "partial" | "full" | "multi-token" | "scheduled";
   status: PaymentStatus;
   tokens: TokenAmount[];
   totalAmount: bigint;
@@ -93,29 +97,10 @@ export interface PaymentHistoryOptions {
   invoiceId?: bigint;
   address?: string;
   status?: PaymentStatus;
-  type?: PaymentRecord['type'];
+  type?: PaymentRecord["type"];
   fromDate?: number;
   toDate?: number;
   limit?: number;
-}
-
-export interface MultiTokenPaymentResult {
-  completed: PaymentRecord[];
-  failed: Array<{
-    token: TokenAmount;
-    error: string;
-  }>;
-}
-
-export class MultiTokenPaymentFailedError extends Error {
-  constructor(
-    public partialResult: MultiTokenPaymentResult,
-    message = 'Multi-token payment completed with failures'
-  ) {
-    super(message);
-    this.name = 'MultiTokenPaymentFailedError';
-    Object.setPrototypeOf(this, new.target.prototype);
-  }
 }
 
 // ── ID generator ───────────────────────────────────────────────────────────
@@ -124,6 +109,14 @@ function generateId(): string {
   const timestamp = Date.now().toString(36);
   const random = Math.random().toString(36).slice(2, 8);
   return `pay_${timestamp}_${random}`;
+}
+
+function cloneRecord(record: PaymentRecord): PaymentRecord {
+  return { ...record, tokens: record.tokens.map((token) => ({ ...token })) };
+}
+
+function cloneScheduled(payment: ScheduledPayment): ScheduledPayment {
+  return { ...payment };
 }
 
 // ── Client interface ───────────────────────────────────────────────────────
@@ -160,26 +153,27 @@ export class PaymentProcessor {
    * The amount must be less than or equal to the remaining unfunded balance.
    */
   async payPartial(params: PartialPaymentParams): Promise<PaymentRecord> {
-    const { invoiceId, amount, tokenId, memo } = params;
+    const { invoiceId, address, amount, tokenId, memo } = params;
 
     const invoice = await this.client.getInvoice(invoiceId);
     const funded = invoice.fundedAmount ?? 0n;
     const remaining = invoice.amount - funded;
 
     if (amount <= 0n) {
-      throw new ValidationError('Partial payment amount must be greater than zero');
+      throw new RangeError("Partial payment amount must be greater than zero");
     }
     if (amount > remaining) {
-      throw new ValidationError(
-        `Partial payment amount ${amount} exceeds remaining balance ${remaining}`
+      throw new RangeError(
+        `Partial payment amount ${amount} exceeds remaining balance ${remaining}`,
       );
     }
 
     const record: PaymentRecord = {
       id: generateId(),
       invoiceId,
-      type: 'partial',
-      status: 'processing',
+      ...(address === undefined ? {} : { address }),
+      type: "partial",
+      status: "processing",
       tokens: [{ tokenId, amount }],
       totalAmount: amount,
       createdAt: new Date().toISOString(),
@@ -190,50 +184,47 @@ export class PaymentProcessor {
 
     try {
       const result = await this.client.fundInvoice(invoiceId, amount);
-      record.status = 'completed';
+      record.status = "completed";
       record.txHash = result.hash;
       record.completedAt = new Date().toISOString();
     } catch (err) {
-      record.status = 'failed';
+      record.status = "failed";
       record.failureReason = err instanceof Error ? err.message : String(err);
       throw err;
     } finally {
       this.history.set(record.id, { ...record });
     }
 
-    return record;
+    return cloneRecord(record);
   }
 
   // ── Multi-token payments ─────────────────────────────────────────────────
 
   /**
    * Submit payments across multiple tokens for a single invoice.
-   * Each token is submitted as a separate transaction. Returns a result that
-   * names both completed and failed legs. If any legs fail, throws
-   * MultiTokenPaymentFailedError with the partial completion details.
+   * Each token is submitted as a separate transaction. All succeed or the
+   * error is surfaced after partial completion.
    */
-  async payMultiToken(params: MultiTokenPaymentParams): Promise<MultiTokenPaymentResult> {
-    const { invoiceId, tokens, memo } = params;
+  async payMultiToken(params: MultiTokenPaymentParams): Promise<PaymentRecord[]> {
+    const { invoiceId, address, tokens, memo } = params;
 
     if (tokens.length === 0) {
-      throw new ValidationError('At least one token amount is required for a multi-token payment');
+      throw new Error("At least one token amount is required for a multi-token payment");
     }
 
-    const result: MultiTokenPaymentResult = {
-      completed: [],
-      failed: [],
-    };
+    const records: PaymentRecord[] = [];
 
     for (const { tokenId, amount, symbol } of tokens) {
       if (amount <= 0n) {
-        throw new ValidationError(`Token ${tokenId}: amount must be greater than zero`);
+        throw new RangeError(`Token ${tokenId}: amount must be greater than zero`);
       }
 
       const record: PaymentRecord = {
         id: generateId(),
         invoiceId,
-        type: 'multi-token',
-        status: 'processing',
+        ...(address === undefined ? {} : { address }),
+        type: "multi-token",
+        status: "processing",
         tokens: [{ tokenId, amount, symbol }],
         totalAmount: amount,
         createdAt: new Date().toISOString(),
@@ -243,28 +234,22 @@ export class PaymentProcessor {
       this.history.set(record.id, record);
 
       try {
-        const fundResult = await this.client.fundInvoice(invoiceId, amount);
-        record.status = 'completed';
-        record.txHash = fundResult.hash;
+        const result = await this.client.fundInvoice(invoiceId, amount);
+        record.status = "completed";
+        record.txHash = result.hash;
         record.completedAt = new Date().toISOString();
-        this.history.set(record.id, { ...record });
-        result.completed.push(record);
       } catch (err) {
-        record.status = 'failed';
+        record.status = "failed";
         record.failureReason = err instanceof Error ? err.message : String(err);
         this.history.set(record.id, { ...record });
-        result.failed.push({
-          token: { tokenId, amount, symbol },
-          error: record.failureReason,
-        });
+        throw err;
       }
+
+      this.history.set(record.id, { ...record });
+      records.push(record);
     }
 
-    if (result.failed.length > 0) {
-      throw new MultiTokenPaymentFailedError(result);
-    }
-
-    return result;
+    return records.map(cloneRecord);
   }
 
   // ── Payment scheduling ────────────────────────────────────────────────────
@@ -274,32 +259,33 @@ export class PaymentProcessor {
    * The scheduler polls every 30 seconds; call `startScheduler()` to activate it.
    */
   schedulePayment(params: SchedulePaymentParams): ScheduledPayment {
-    const { invoiceId, tokenId, amount, executeAt, memo } = params;
+    const { invoiceId, address, tokenId, amount, executeAt, memo } = params;
     const executeAtTs =
       executeAt instanceof Date ? Math.floor(executeAt.getTime() / 1000) : executeAt;
 
     if (executeAtTs <= Math.floor(Date.now() / 1000)) {
-      throw new ValidationError('executeAt must be in the future');
+      throw new RangeError("executeAt must be in the future");
     }
     if (amount <= 0n) {
-      throw new ValidationError('Scheduled payment amount must be greater than zero');
+      throw new RangeError("Scheduled payment amount must be greater than zero");
     }
 
     const scheduled: ScheduledPayment = {
       id: generateId(),
       invoiceId,
+      ...(address === undefined ? {} : { address }),
       tokenId,
       amount,
       scheduledAt: new Date().toISOString(),
       executeAt: executeAtTs,
-      status: 'scheduled',
+      status: "scheduled",
       memo,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
     this.scheduledPayments.set(scheduled.id, scheduled);
-    return scheduled;
+    return cloneScheduled(scheduled);
   }
 
   /**
@@ -308,16 +294,16 @@ export class PaymentProcessor {
   cancelScheduledPayment(id: string): ScheduledPayment {
     const payment = this.scheduledPayments.get(id);
     if (!payment) {
-      throw new NotFoundError(`Scheduled payment ${id} not found`);
+      throw new Error(`Scheduled payment ${id} not found`);
     }
-    if (payment.status !== 'scheduled') {
-      throw new InvalidStateError(`Cannot cancel payment in status '${payment.status}'`);
+    if (payment.status !== "scheduled") {
+      throw new Error(`Cannot cancel payment in status '${payment.status}'`);
     }
 
-    payment.status = 'cancelled';
+    payment.status = "cancelled";
     payment.updatedAt = new Date().toISOString();
     this.scheduledPayments.set(id, payment);
-    return payment;
+    return cloneScheduled(payment);
   }
 
   /**
@@ -350,19 +336,19 @@ export class PaymentProcessor {
     const now = Math.floor(Date.now() / 1000);
 
     for (const [id, payment] of this.scheduledPayments) {
-      if (payment.status !== 'scheduled' || payment.executeAt > now) continue;
+      if (payment.status !== "scheduled" || payment.executeAt > now) continue;
 
-      payment.status = 'processing';
+      payment.status = "processing";
       payment.updatedAt = new Date().toISOString();
       this.scheduledPayments.set(id, payment);
 
       try {
         const result = await this.client.fundInvoice(payment.invoiceId, payment.amount);
-        payment.status = 'completed';
+        payment.status = "completed";
         payment.txHash = result.hash;
         payment.executedAt = new Date().toISOString();
       } catch (err) {
-        payment.status = 'failed';
+        payment.status = "failed";
         payment.failureReason = err instanceof Error ? err.message : String(err);
       }
 
@@ -376,7 +362,7 @@ export class PaymentProcessor {
    */
   getScheduledPayments(status?: PaymentStatus): ScheduledPayment[] {
     const all = Array.from(this.scheduledPayments.values());
-    return status ? all.filter((p) => p.status === status) : all;
+    return (status ? all.filter((p) => p.status === status) : all).map(cloneScheduled);
   }
 
   // ── Payment verification ──────────────────────────────────────────────────
@@ -388,10 +374,13 @@ export class PaymentProcessor {
   async verifyPayment(invoiceId: bigint): Promise<PaymentVerificationResult> {
     const invoice = await this.client.getInvoice(invoiceId);
     const invoicePayments = Array.from(this.history.values()).filter(
-      (r) => r.invoiceId === invoiceId && r.status === 'completed'
+      (r) => r.invoiceId === invoiceId && r.status === "completed",
     );
 
-    const paidAmount = invoicePayments.reduce((sum, r) => sum + r.totalAmount, 0n);
+    const paidAmount = invoicePayments.reduce(
+      (sum, r) => sum + r.totalAmount,
+      0n,
+    );
 
     const expectedAmount = invoice.amount;
     const fundedOnChain = invoice.fundedAmount ?? 0n;
@@ -403,7 +392,7 @@ export class PaymentProcessor {
     if (paidAmount !== fundedOnChain) {
       issues.push(
         `Local payment history (${paidAmount}) does not match on-chain funded amount (${fundedOnChain}). ` +
-          'Payments made outside this SDK instance are not tracked locally.'
+          "Payments made outside this SDK instance are not tracked locally.",
       );
     }
 
@@ -414,7 +403,7 @@ export class PaymentProcessor {
       paidAmount: fundedOnChain,
       remainingAmount,
       isFullyPaid,
-      payments: invoicePayments,
+      payments: invoicePayments.map(cloneRecord),
       verifiedAt: new Date().toISOString(),
       issues,
     };
@@ -424,21 +413,15 @@ export class PaymentProcessor {
 
   /**
    * Return payment records filtered by the given options.
-   * Limit must be a positive integer or undefined. Zero, negative, and non-finite values are rejected.
    */
   getPaymentHistory(options: PaymentHistoryOptions = {}): PaymentRecord[] {
-    if (options.limit !== undefined) {
-      if (!Number.isInteger(options.limit) || options.limit <= 0 || !Number.isFinite(options.limit)) {
-        throw new ValidationError(
-          `Payment history limit must be a positive integer, got ${options.limit}`
-        );
-      }
-    }
-
     let records = Array.from(this.history.values());
 
     if (options.invoiceId !== undefined) {
       records = records.filter((r) => r.invoiceId === options.invoiceId);
+    }
+    if (options.address !== undefined) {
+      records = records.filter((r) => r.address === options.address);
     }
     if (options.status) {
       records = records.filter((r) => r.status === options.status);
@@ -448,20 +431,26 @@ export class PaymentProcessor {
     }
     if (options.fromDate !== undefined) {
       const from = options.fromDate;
-      records = records.filter((r) => new Date(r.createdAt).getTime() / 1000 >= from);
+      records = records.filter(
+        (r) => new Date(r.createdAt).getTime() / 1000 >= from,
+      );
     }
     if (options.toDate !== undefined) {
       const to = options.toDate;
-      records = records.filter((r) => new Date(r.createdAt).getTime() / 1000 <= to);
+      records = records.filter(
+        (r) => new Date(r.createdAt).getTime() / 1000 <= to,
+      );
     }
 
-    records.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    records.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
 
     if (options.limit !== undefined) {
       records = records.slice(0, options.limit);
     }
 
-    return records;
+    return records.map(cloneRecord);
   }
 
   /**
@@ -477,11 +466,13 @@ export class PaymentProcessor {
     const records = Array.from(this.history.values());
     return {
       total: records.length,
-      completed: records.filter((r) => r.status === 'completed').length,
-      failed: records.filter((r) => r.status === 'failed').length,
-      pending: records.filter((r) => r.status === 'pending' || r.status === 'processing').length,
+      completed: records.filter((r) => r.status === "completed").length,
+      failed: records.filter((r) => r.status === "failed").length,
+      pending: records.filter(
+        (r) => r.status === "pending" || r.status === "processing",
+      ).length,
       totalVolume: records
-        .filter((r) => r.status === 'completed')
+        .filter((r) => r.status === "completed")
         .reduce((sum, r) => sum + r.totalAmount, 0n),
     };
   }

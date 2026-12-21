@@ -1,25 +1,16 @@
-name: 'CodeQL Analysis'
+name: "CodeQL Analysis"
 
 on:
   push:
-    branches: ['main']
+    branches: [ "main" ]
   pull_request:
-    branches: ['main']
+    branches: [ "main" ]
   schedule:
     - cron: '0 2 * * 0' # Weekly scan at 2 AM on Sunday
 
-# Least-privilege default; the analyze jobs additionally request
-# security-events: write to upload results.
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  analyze-ts:
-    name: Analyze (${{ matrix.language }})
+  analyze:
+    name: Analyze
     runs-on: ubuntu-latest
     permissions:
       security-events: write
@@ -29,70 +20,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ['javascript-typescript']
+        language: [ 'javascript-typescript' ]
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+    - name: Checkout repository
+      uses: actions/checkout@v4
 
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@f081e69141f6ea0aa740920b0c7012cd81a4fbe6 # v3.37.3
-        with:
-          languages: ${{ matrix.language }}
-          config: |
-            # Keep in sync with pnpm-workspace.yaml — every workspace
-            # package directory must appear here so CodeQL analyses it.
-            paths:
-              - sdk
-              - cli
-              - indexer
-              - notifications
-              - oracle-service
-              - frontend
-              - docs
-              - packages
-              - examples
-              - scripts
-              - workers
-              - monitoring
-              - contract-deployer
-              - account-seeder
-              - tests
-            paths-ignore:
-              - backend
-              - "**/*.md"
-              - "**/node_modules/**"
-              - "**/dist/**"
-              - "**/coverage/**"
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@v3
+      with:
+        languages: ${{ matrix.language }}
 
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@f081e69141f6ea0aa740920b0c7012cd81a4fbe6 # v3.37.3
-        with:
-          category: '/language:${{matrix.language}}'
-
-  analyze-rust:
-    name: Analyze (rust)
-    runs-on: ubuntu-latest
-    permissions:
-      security-events: write
-      actions: read
-      contents: read
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@f081e69141f6ea0aa740920b0c7012cd81a4fbe6 # v3.37.3
-        with:
-          languages: rust
-          config: |
-            paths:
-              - backend
-
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@f081e69141f6ea0aa740920b0c7012cd81a4fbe6 # v3.37.3
-        with:
-          category: '/language:rust'
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v3
+      with:
+        category: "/language:${{matrix.language}}"

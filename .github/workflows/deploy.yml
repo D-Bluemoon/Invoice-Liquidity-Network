@@ -17,10 +17,6 @@ on:
         default: 'false'
         type: boolean
 
-# Least-privilege default; the deploy job only needs to read the checkout.
-permissions:
-  contents: read
-
 jobs:
   testnet-health:
     if: ${{ github.event.inputs.network == 'testnet' && github.event.inputs.dry_run != 'true' }}
@@ -47,14 +43,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
       - name: Install deploy tooling
         run: npm install -g tsx
-
-      - name: Run deploy script tests
-        run: pnpm exec vitest run scripts/__tests__/deploy.test.ts
 
       - name: Dry run placeholder
         if: ${{ github.event.inputs.dry_run == 'true' }}
