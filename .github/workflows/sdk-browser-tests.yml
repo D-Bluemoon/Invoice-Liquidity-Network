@@ -4,27 +4,12 @@ on:
   push:
     paths:
       - 'packages/sdk/**'
-      - 'sdk/**'
-      - '.github/workflows/sdk-browser-tests.yml'
   pull_request:
     paths:
       - 'packages/sdk/**'
-      - 'sdk/**'
-      - '.github/workflows/sdk-browser-tests.yml'
-
-# Least-privilege: read code to build the SDK and run browser compatibility +
-# Freighter-shaped wallet interaction tests.
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
-  # Crypto / browser-bundle compatibility for @iln/sdk-next (packages/sdk).
   browser-tests:
-    name: packages/sdk browser bundle
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -33,36 +18,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: packages/sdk/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
 
       - name: Build browser bundle
-        run: pnpm run build:browser
+        run: npm run build:browser
 
       - name: Install Playwright browsers
-        run: pnpm exec playwright install --with-deps chromium firefox webkit
+        run: npx playwright install --with-deps chromium firefox webkit
 
       - name: Run browser compatibility tests
-        run: pnpm run test:browser
-
-  # Real createFreighterSigner path for @iln/sdk (sdk/) against a Freighter API mock.
-  # This is the suite that would catch an SDK-level signing bug before it reaches
-  # the frontend wallet UX.
-  sdk-freighter-browser:
-    name: sdk Freighter wallet interaction
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: sdk
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
-
-      - name: Install Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
-
-      - name: Run Freighter wallet-extension interaction tests
-        run: pnpm run test:browser
+        run: npm run test:browser

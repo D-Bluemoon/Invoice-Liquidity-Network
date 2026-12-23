@@ -2,25 +2,8 @@ name: SDK E2E (local Stellar node)
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'sdk/**'
-      - 'packages/shared/**'
-      - 'packages/sdk/**'
-      - 'backend/**'
-      - 'pnpm-workspace.yaml'
-      - 'turbo.json'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
+    branches: [ main ]
   workflow_dispatch:
-
-# Least-privilege: read code to run the local-node E2E suite.
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   pnpm-cache:
@@ -36,7 +19,7 @@ jobs:
       - name: Setup pnpm with store cache
         uses: ./.github/actions/setup-pnpm
         with:
-          node-version: '18'
+          node-version: "18"
 
       - name: Start local Stellar node via Docker Compose
         run: |
@@ -53,7 +36,7 @@ jobs:
           echo "Horizon did not start"; exit 1
 
       - name: Run SDK e2e tests
-        run: pnpm --filter @iln/sdk test:e2e-local
+        run: pnpm --filter @invoice-liquidity/sdk test:e2e-local
 
       - name: Tear down Docker Compose
         if: always()
