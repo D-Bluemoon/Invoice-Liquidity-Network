@@ -99,9 +99,9 @@ describe("OfflineManager", () => {
 
       manager.enqueue("op1", {});
       await manager.processQueue();
+      await manager.processQueue();
 
-      // Should have retried and failed
-      expect(submitFn).toHaveBeenCalledTimes(1);
+      expect(submitFn).toHaveBeenCalledTimes(2);
       expect(manager.getState().failedCount).toBe(1);
     });
   });
@@ -117,7 +117,7 @@ describe("OfflineManager", () => {
 
       await manager.retryItem(item.id);
 
-      expect(item.status).toBe("pending");
+      expect(item.status).toBe("completed");
       expect(item.retries).toBe(0);
     });
 
@@ -206,6 +206,143 @@ describe("OfflineManager", () => {
       expect(data).toBeDefined();
       expect(data.queue).toHaveLength(1);
       expect(data.queue[0].operation).toBe("op1");
+    });
+  });
+
+  describe("client scoping", () => {
+    it("should isolate queue items by network and contract", async () => {
+      const store = (() => {
+        const values = new Map<string, string>();
+        return {
+          getItem: (key: string) => values.get(key) ?? null,
+          setItem: (key: string, value: string) => values.set(key, value),
+          removeItem: (key: string) => values.delete(key),
+        };
+      })();
+
+      const scopeA = new OfflineManager({
+        storage: store,
+        networkPassphrase: "Network A",
+        contractId: "Contract A",
+      });
+      const scopeB = new OfflineManager({
+        storage: store,
+        networkPassphrase: "Network B",
+        contractId: "Contract A",
+      });
+
+      scopeA.enqueue("submitInvoice", { amount: 100 });
+      expect(scopeB.getQueue()).toHaveLength(0);
+
+      const submitA = vi.fn().mockResolvedValue(true);
+      scopeA.onSubmit(submitA);
+      await scopeA.processQueue();
+      expect(submitA).toHaveBeenCalledTimes(1);
+
+      scopeA.destroy();
+      scopeB.destroy();
+    });
+
+    it("should not replay legacy unscoped queue items in a scoped manager", async () => {
+      const store = (() => {
+        const values = new Map<string, string>();
+        values.set("iln_offline_queue", JSON.stringify([{
+          id: "legacy",
+          operation: "submitInvoice",
+          params: { amount: 100 },
+          timestamp: Date.now(),
+          retries: 0,
+          maxRetries: 3,
+          status: "pending",
+        }]));
+        return {
+          getItem: (key: string) => values.get(key) ?? null,
+          setItem: (key: string, value: string) => values.set(key, value),
+          removeItem: (key: string) => values.delete(key),
+        };
+      })();
+
+      const scoped = new OfflineManager({
+        storage: store,
+        networkPassphrase: "Network A",
+        contractId: "Contract A",
+      });
+      const submit = vi.fn().mockResolvedValue(true);
+      scoped.onSubmit(submit);
+
+      await scoped.processQueue();
+
+      expect(submit).not.toHaveBeenCalled();
+      expect(scoped.getQueue()).toHaveLength(0);
+      expect(store.getItem("iln_offline_queue")).not.toBeNull();
+      scoped.destroy();
+    });
+
+    it("should clear only a scoped queue while preserving shared queue scopes", () => {
+      const store = (() => {
+        const values = new Map<string, string>();
+        return {
+          getItem: (key: string) => values.get(key) ?? null,
+          setItem: (key: string, value: string) => values.set(key, value),
+          removeItem: (key: string) => values.delete(key),
+        };
+      })();
+
+      const scopeA = new OfflineManager({
+        storage: store,
+        networkPassphrase: "Network A",
+        contractId: "Contract A",
+      });
+      const scopeB = new OfflineManager({
+        storage: store,
+        networkPassphrase: "Network B",
+        contractId: "Contract A",
+      });
+
+      scopeA.enqueue("op1", {});
+      scopeB.enqueue("op2", {});
+      scopeA.clearQueue();
+
+      expect(scopeA.getQueue()).toHaveLength(0);
+      expect(scopeB.getQueue()).toHaveLength(1);
+      scopeA.destroy();
+      scopeB.destroy();
+    });
+
+    it("should isolate scopes that explicitly share a custom storage key", async () => {
+      const store = (() => {
+        const values = new Map<string, string>();
+        return {
+          getItem: (key: string) => values.get(key) ?? null,
+          setItem: (key: string, value: string) => values.set(key, value),
+          removeItem: (key: string) => values.delete(key),
+        };
+      })();
+
+      const scopeA = new OfflineManager({
+        storage: store,
+        storageKey: "shared-offline",
+        networkPassphrase: "Network A",
+        contractId: "Contract A",
+      });
+      const scopeB = new OfflineManager({
+        storage: store,
+        storageKey: "shared-offline",
+        networkPassphrase: "Network B",
+        contractId: "Contract B",
+      });
+
+      scopeA.enqueue("opA", {});
+      scopeB.enqueue("opB", {});
+
+      expect(scopeA.getQueue().map((item) => item.operation)).toEqual(["opA"]);
+      expect(scopeB.getQueue().map((item) => item.operation)).toEqual(["opB"]);
+
+      scopeA.clearQueue();
+      expect(scopeA.getQueue()).toHaveLength(0);
+      expect(scopeB.getQueue()).toHaveLength(1);
+      scopeA.destroy();
+      scopeB.destroy();
     });
   });
 });

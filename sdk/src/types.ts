@@ -345,6 +345,11 @@ export interface CacheConfig {
   ttl: number;
   storage: "memory" | "localStorage";
   enabled: boolean;
+  maxSize?: number;
+  storageKey?: string;
+  networkPassphrase?: string;
+  contractId?: string;
+  clientScope?: string;
 }
 
 export interface CacheEntry<T> {
@@ -394,9 +399,15 @@ export interface CircuitBreakerState {
 }
 
 export interface OfflineConfig {
-  maxQueueSize: number;
-  retryIntervalMs: number;
-  maxRetries: number;
+  maxQueueSize?: number;
+  retryIntervalMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
+  storageKey?: string;
+  storage?: import("./offline").OfflineStorage;
+  networkPassphrase?: string;
+  contractId?: string;
+  clientScope?: string;
 }
 
 export interface OfflineQueueItem {

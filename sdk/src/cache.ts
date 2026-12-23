@@ -1,3 +1,5 @@
+import { createClientScopeFingerprint } from "./client-scope";
+
 export interface CacheEntry<T> {
   value: T;
   expiresAt: number;
@@ -20,6 +22,12 @@ export interface CacheConfig {
   maxSize?: number;
   storage?: "memory" | "localStorage";
   enabled?: boolean;
+  /** Explicit namespace for shared storage. Defaults to a client-derived scope when supplied. */
+  storageKey?: string;
+  networkPassphrase?: string;
+  contractId?: string;
+  /** Advanced explicit override. Usually prefer networkPassphrase and contractId. */
+  clientScope?: string;
 }
 
 export interface CacheOptions {
@@ -29,9 +37,16 @@ export interface CacheOptions {
 
 export class Cache<T> {
   private cache: Map<string, CacheEntry<T>>;
-  private config: Required<CacheConfig>;
+  private config: {
+    ttl: number;
+    maxSize: number;
+    storage: "memory" | "localStorage";
+    enabled: boolean;
+  };
   private stats: CacheStatistics;
-  private storageKey = "iln_cache";
+  private readonly storageKey: string;
+  private readonly clientScope: string | null;
+  private readonly sharedStorageNamespace: boolean;
 
   constructor(config: CacheConfig) {
     this.config = {
@@ -40,6 +55,17 @@ export class Cache<T> {
       storage: config.storage ?? "memory",
       enabled: config.enabled ?? true,
     };
+    const derivedScope = config.clientScope
+      ?? (config.networkPassphrase !== undefined && config.contractId !== undefined
+        ? createClientScopeFingerprint({
+            networkPassphrase: config.networkPassphrase,
+            contractId: config.contractId,
+          })
+        : null);
+    this.clientScope = derivedScope;
+    this.sharedStorageNamespace = config.storageKey !== undefined && derivedScope !== null;
+    this.storageKey = config.storageKey
+      ?? (derivedScope ? `iln_cache:${derivedScope}` : "iln_cache");
     this.cache = new Map();
     this.stats = {
       hits: 0,
@@ -132,7 +158,11 @@ export class Cache<T> {
   clear(): void {
     this.cache.clear();
     if (this.config.storage === "localStorage") {
-      localStorage.removeItem(this.storageKey);
+      if (this.sharedStorageNamespace) {
+        this.saveToStorage(true);
+      } else {
+        localStorage.removeItem(this.storageKey);
+      }
     }
   }
 
@@ -176,10 +206,15 @@ export class Cache<T> {
   private evictLRU(): void {
     let lruKey: string | null = null;
     let lruTime = Infinity;
+    let lruAccessCount = Infinity;
 
     for (const [key, entry] of this.cache.entries()) {
-      if (entry.lastAccessedAt < lruTime) {
+      if (
+        entry.lastAccessedAt < lruTime
+        || (entry.lastAccessedAt === lruTime && entry.accessCount < lruAccessCount)
+      ) {
         lruTime = entry.lastAccessedAt;
+        lruAccessCount = entry.accessCount;
         lruKey = key;
       }
     }
@@ -195,9 +230,25 @@ export class Cache<T> {
     this.stats.hitRate = total > 0 ? this.stats.hits / total : 0;
   }
 
-  private saveToStorage(): void {
+  private saveToStorage(clearScope = false): void {
     try {
-      const serialized = JSON.stringify(Array.from(this.cache.entries()));
+      let persisted: [string, CacheEntry<T>, string?][] =
+        Array.from(this.cache.entries()).map(([key, entry]) =>
+          this.clientScope ? [key, entry, this.clientScope] : [key, entry]
+        );
+
+      if (this.sharedStorageNamespace) {
+        const existing = localStorage.getItem(this.storageKey);
+        if (existing) {
+          const parsed = JSON.parse(existing) as [string, CacheEntry<T>, string?][];
+          const preserved = parsed.filter(([, , scope]) =>
+            scope !== this.clientScope
+          );
+          persisted = clearScope ? preserved : [...preserved, ...persisted];
+        }
+      }
+
+      const serialized = JSON.stringify(persisted);
       localStorage.setItem(this.storageKey, serialized);
     } catch (error) {
       // Silently fail if localStorage is not available or quota exceeded
@@ -208,10 +259,12 @@ export class Cache<T> {
     try {
       const serialized = localStorage.getItem(this.storageKey);
       if (serialized) {
-        const entries = JSON.parse(serialized) as [string, CacheEntry<T>][];
+        const entries = JSON.parse(serialized) as [string, CacheEntry<T>, string?][];
         const now = Date.now();
         
-        for (const [key, entry] of entries) {
+        for (const [key, entry, scope] of entries) {
+          if (this.clientScope && scope !== this.clientScope) continue;
+          if (!this.clientScope && scope !== undefined) continue;
           // Only load non-expired entries
           if (entry.expiresAt > now) {
             this.cache.set(key, entry);

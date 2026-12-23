@@ -239,5 +239,110 @@ describe("Cache", () => {
       // Should not throw
       storageCache.set("key1", "value1");
     });
+
+    it("should isolate cache entries by network and contract", () => {
+      const networkAContractA = new Cache<string>({
+        ttl: 1000,
+        storage: "localStorage",
+        enabled: true,
+        networkPassphrase: "Network A",
+        contractId: "Contract A",
+      });
+      networkAContractA.set("invoice", "A");
+
+      const networkBContractA = new Cache<string>({
+        ttl: 1000,
+        storage: "localStorage",
+        enabled: true,
+        networkPassphrase: "Network B",
+        contractId: "Contract A",
+      });
+      const networkAContractB = new Cache<string>({
+        ttl: 1000,
+        storage: "localStorage",
+        enabled: true,
+        networkPassphrase: "Network A",
+        contractId: "Contract B",
+      });
+
+      expect(networkBContractA.get("invoice")).toBeNull();
+      expect(networkAContractB.get("invoice")).toBeNull();
+    });
+
+    it("should quarantine legacy cache entries when a scoped cache is used", () => {
+      localStorage.setItem("iln_cache", JSON.stringify([
+        ["invoice", {
+          value: "legacy",
+          expiresAt: Date.now() + 10000,
+          createdAt: Date.now(),
+          accessCount: 0,
+          lastAccessedAt: Date.now(),
+        }],
+      ]));
+
+      const scoped = new Cache<string>({
+        ttl: 1000,
+        storage: "localStorage",
+        enabled: true,
+        networkPassphrase: "Network A",
+        contractId: "Contract A",
+      });
+
+      expect(scoped.get("invoice")).toBeNull();
+      expect(localStorage.getItem("iln_cache")).not.toBeNull();
+    });
+
+    it("should clear only the selected cache scope", () => {
+      const scopeA = new Cache<string>({
+        ttl: 1000,
+        storage: "localStorage",
+        enabled: true,
+        networkPassphrase: "Network A",
+        contractId: "Contract A",
+      });
+      const scopeB = new Cache<string>({
+        ttl: 1000,
+        storage: "localStorage",
+        enabled: true,
+        networkPassphrase: "Network B",
+        contractId: "Contract B",
+      });
+
+      scopeA.set("invoice", "A");
+      scopeB.set("invoice", "B");
+      scopeA.clear();
+
+      expect(scopeA.get("invoice")).toBeNull();
+      expect(scopeB.get("invoice")).toBe("B");
+    });
+
+    it("should isolate scopes that explicitly share a custom storage key", () => {
+      const scopeA = new Cache<string>({
+        ttl: 1000,
+        storage: "localStorage",
+        enabled: true,
+        storageKey: "shared-cache",
+        networkPassphrase: "Network A",
+        contractId: "Contract A",
+      });
+      const scopeB = new Cache<string>({
+        ttl: 1000,
+        storage: "localStorage",
+        enabled: true,
+        storageKey: "shared-cache",
+        networkPassphrase: "Network B",
+        contractId: "Contract B",
+      });
+
+      scopeA.set("invoice", "A");
+      scopeB.set("invoice", "B");
+
+      expect(scopeA.get("invoice")).toBe("A");
+      expect(scopeB.get("invoice")).toBe("B");
+
+      scopeA.clear();
+      expect(scopeA.get("invoice")).toBeNull();
+      expect(scopeB.get("invoice")).toBe("B");
+    });
   });
 });

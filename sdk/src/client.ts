@@ -162,11 +162,19 @@ export class ILNSdk {
     this.analyticsNetwork = config.networkPassphrase.includes('Test SDF Network') ? 'testnet' : 'mainnet';
     
     const cacheConfig = config.cache ?? { ttl: 60000, storage: "memory", enabled: true };
-    this.cache = new Cache(cacheConfig);
+    this.cache = new Cache({
+      ...cacheConfig,
+      networkPassphrase: this.networkPassphrase,
+      contractId: this.contractId,
+    });
     this.cacheEnabled = cacheConfig.enabled ?? true;
 
     if (config.offline !== undefined) {
-      this.offlineManager = new OfflineManager(config.offline);
+      this.offlineManager = new OfflineManager({
+        ...config.offline,
+        networkPassphrase: this.networkPassphrase,
+        contractId: this.contractId,
+      });
       this.offlineManager.onSubmit((item) => this.executeQueuedOperation(item));
     }
   }
