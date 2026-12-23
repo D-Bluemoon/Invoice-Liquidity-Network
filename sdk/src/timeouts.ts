@@ -1,3 +1,6 @@
+import { TimeoutError } from './errors';
+export { TimeoutError };
+
 /** Default timeout for general SDK requests (30 seconds). */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** Default timeout for read-only RPC calls (10 seconds). */
@@ -34,9 +37,7 @@ export function resolveRequestTimeouts(config: {
     readMs: config.timeouts?.readMs ?? config.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
     writeMs: config.timeouts?.writeMs ?? config.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
     simulationMs:
-      config.timeouts?.simulationMs ??
-      config.timeoutMs ??
-      DEFAULT_SIMULATION_TIMEOUT_MS,
+      config.timeouts?.simulationMs ?? config.timeoutMs ?? DEFAULT_SIMULATION_TIMEOUT_MS,
   };
 }
 
@@ -58,7 +59,7 @@ export function resolveRequestTimeouts(config: {
 export async function withTimeout<T>(
   operation: string,
   timeoutMs: number,
-  promise: Promise<T>,
+  promise: Promise<T>
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -77,20 +78,3 @@ export async function withTimeout<T>(
   }
 }
 
-/**
- * Error thrown when an SDK operation exceeds its timeout limit.
- *
- * @property operation - The name of the operation that timed out.
- * @property timeoutMs - The timeout duration in milliseconds.
- */
-export class TimeoutError extends Error {
-  readonly operation: string;
-  readonly timeoutMs: number;
-
-  constructor(operation: string, timeoutMs: number) {
-    super(`${operation} timed out after ${timeoutMs}ms.`);
-    this.name = "TimeoutError";
-    this.operation = operation;
-    this.timeoutMs = timeoutMs;
-  }
-}

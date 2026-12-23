@@ -12,19 +12,13 @@ on:
   push:
     branches:
       - main
-  workflow_dispatch:
-
-# Least-privilege default; the release job elevates to
-# contents/pull-requests/id-token as needed.
-permissions:
-  contents: read
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   release:
     name: Version Packages or Publish
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
 
     permissions:
       contents: write
@@ -37,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@a15d269cd4658e1107c09f1fabf4cbd7bd1f308a # v4.4.0
+      - uses: pnpm/action-setup@v4
         with:
           version: "9.0.0"
 
@@ -53,7 +47,7 @@ jobs:
 
       - name: Create Release PR or Publish
         id: changesets
-        uses: changesets/action@3841a0683d3cfa6dae0f9bb335290003010fe3f0 # v1.9.0
+        uses: changesets/action@v1
         with:
           # Opens a "Version Packages" PR when changesets are present.
           # Publishes to npm when the Version Packages PR is merged.

@@ -50,7 +50,7 @@ const EXCLUDED_FILES = new Set([
   'CHANGELOG_IMPLEMENTATION',
   'pr_description',
   'pr-16-submission-form',
-  '_app',          // Next.js custom App
+  '_app', // Next.js custom App
 ]);
 
 /** Directories to ignore when walking the docs tree. */
@@ -75,11 +75,7 @@ function isSeparatorKey(key) {
 }
 
 function isSeparatorValue(value) {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    value.type === 'separator'
-  );
+  return value !== null && typeof value === 'object' && value.type === 'separator';
 }
 
 /**
@@ -91,8 +87,10 @@ function readMeta(dir) {
   try {
     return JSON.parse(readFileSync(metaPath, 'utf-8'));
   } catch (err) {
+    // Fail closed: an unparseable _meta.json must not pass as an empty one.
     console.error(`  ERROR: failed to parse ${metaPath}: ${err.message}`);
-    return {};
+    totalParseErrors += 1;
+    return null;
   }
 }
 
@@ -145,6 +143,7 @@ function getNavigableKeys(dir) {
 
 let totalOrphaned = 0;
 let totalUndiscoverable = 0;
+let totalParseErrors = 0;
 
 /**
  * Checks a single directory: compares its _meta.json against its file tree.
@@ -153,6 +152,7 @@ let totalUndiscoverable = 0;
 function checkDir(dir, docsRoot) {
   const relDir = relative(docsRoot, dir) || '.';
   const meta = readMeta(dir);
+  if (meta === null) return;
   const navigable = getNavigableKeys(dir);
 
   // Keys declared in _meta.json (excluding separators)
@@ -201,9 +201,7 @@ function checkDir(dir, docsRoot) {
 
 const args = process.argv.slice(2);
 const docsDirArg = args[args.indexOf('--docs-dir') + 1];
-const docsDir = docsDirArg
-  ? resolve(process.cwd(), docsDirArg)
-  : resolve(repoRoot, 'docs');
+const docsDir = docsDirArg ? resolve(process.cwd(), docsDirArg) : resolve(repoRoot, 'docs');
 
 if (!existsSync(docsDir)) {
   console.error(`docs directory not found: ${docsDir}`);
@@ -216,16 +214,15 @@ checkDir(docsDir, docsDir);
 
 // ─── Summary ─────────────────────────────────────────────────────────────────
 
-if (totalOrphaned === 0 && totalUndiscoverable === 0) {
+if (totalOrphaned === 0 && totalUndiscoverable === 0 && totalParseErrors === 0) {
   console.log('✓ All _meta.json files are in sync with the file tree.');
   process.exit(0);
 } else {
   console.error(
-    `\n✗ Found ${totalOrphaned} orphaned and ${totalUndiscoverable} undiscoverable entries.`
+    `\n✗ Found ${totalParseErrors} unparseable _meta.json file(s), ${totalOrphaned} orphaned and ${totalUndiscoverable} undiscoverable entries.`
   );
   console.error(
-    '  Fix by updating the relevant _meta.json file(s) or running:\n' +
-    '    pnpm validate:meta-nav'
+    '  Fix by updating the relevant _meta.json file(s) or running:\n' + '    pnpm validate:meta-nav'
   );
   process.exit(1);
 }

@@ -4,10 +4,13 @@
  * Provides offline detection, transaction queuing, and auto-submit on reconnect.
  */
 
-import { createLogger } from "./logger";
 import { createClientScopeFingerprint } from "./client-scope";
+import { ILNError, InvalidStateError, NotFoundError } from './errors';
+import { createLogger } from './logger';
+import { assertNoMalformedTags, parseFromStorage, stringifyForStorage } from './storage-codec';
 
-const logger = createLogger("offline");
+
+const logger = createLogger('offline');
 
 // ---------------------------------------------------------------------------
 // Types
@@ -20,7 +23,7 @@ export interface OfflineQueueItem {
   timestamp: number;
   retries: number;
   maxRetries: number;
-  status: "pending" | "submitting" | "failed" | "completed";
+  status: 'pending' | 'submitting' | 'failed' | 'completed';
   error?: string;
   /** Stable network-and-contract fingerprint; absent only on legacy/unscoped records. */
   clientScope?: string;
@@ -69,12 +72,18 @@ export type SubmitCallback = (item: OfflineQueueItem) => Promise<boolean>;
  * to the user — the operation will be retried automatically when connectivity
  * is restored.
  */
-export class OfflineQueuedError extends Error {
+export class OfflineQueuedError extends ILNError {
   public readonly item: OfflineQueueItem;
 
   constructor(item: OfflineQueueItem) {
-    super(`Operation "${item.operation}" queued for submission when back online (id: ${item.id})`);
-    this.name = "OfflineQueuedError";
+    super(
+      `Operation "${item.operation}" queued for submission when back online (id: ${item.id})`,
+      'OFFLINE_QUEUED',
+      'The operation was stored and will be submitted automatically when connectivity returns. Track it via the offline manager using `error.item.id`.',
+      { retryable: false, context: { itemId: item.id, operation: item.operation } }
+    );
+    Object.setPrototypeOf(this, new.target.prototype);
+    this.name = 'OfflineQueuedError';
     this.item = item;
   }
 }
@@ -83,15 +92,11 @@ export class OfflineQueuedError extends Error {
 // Default Configuration
 // ---------------------------------------------------------------------------
 
-const DEFAULT_CONFIG: Required<OfflineConfig> = {
+const DEFAULT_CONFIG: Omit<Required<OfflineConfig>, 'storage'> = {
   maxRetries: 3,
   retryDelayMs: 5000,
   maxQueueSize: 100,
-  storageKey: "iln_offline_queue",
-  storage: typeof localStorage !== "undefined" ? localStorage : createMemoryStorage(),
-  networkPassphrase: "",
-  contractId: "",
-  clientScope: "",
+  storageKey: 'iln_offline_queue',
 };
 
 function createMemoryStorage(): OfflineStorage {
@@ -103,6 +108,14 @@ function createMemoryStorage(): OfflineStorage {
   };
 }
 
+function isQueueItem(value: unknown): value is OfflineQueueItem {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const item = value as Record<string, unknown>;
+  return typeof item.id === 'string' && typeof item.operation === 'string';
+}
+
 // ---------------------------------------------------------------------------
 // OfflineManager
 // ---------------------------------------------------------------------------
@@ -111,7 +124,7 @@ export class OfflineManager {
   private queue: OfflineQueueItem[] = [];
   private config: Required<OfflineConfig>;
   private isOnline: boolean =
-    typeof navigator !== "undefined" && typeof navigator.onLine === "boolean"
+    typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
       ? navigator.onLine
       : true;
   private listeners: Set<StateChangeCallback> = new Set();
@@ -120,10 +133,10 @@ export class OfflineManager {
   private readonly clientScope: string | null;
 
   constructor(config: OfflineConfig = {}) {
-    this.config = { ...DEFAULT_CONFIG, ...config };
-    if (config.storage === undefined && typeof localStorage === "undefined") {
-      this.config.storage = createMemoryStorage();
-    }
+    const storage =
+      config.storage ??
+      (typeof localStorage !== 'undefined' ? localStorage : createMemoryStorage());
+    this.config = { ...DEFAULT_CONFIG, storage, ...config };
     this.clientScope = config.clientScope
       ?? (config.networkPassphrase && config.contractId
         ? createClientScopeFingerprint({
@@ -134,9 +147,7 @@ export class OfflineManager {
     if (this.clientScope && config.storageKey === undefined) {
       this.config.storageKey = `iln_offline_queue:${this.clientScope}`;
     }
-    this.loadQueue();
-    this.setupEventListeners();
-  }
+
 
   // ── Public API ────────────────────────────────────────────────────────────
 
@@ -162,8 +173,8 @@ export class OfflineManager {
     return {
       isOnline: this.isOnline,
       queueSize: this.queue.length,
-      pendingCount: this.queue.filter((i) => i.status === "pending").length,
-      failedCount: this.queue.filter((i) => i.status === "failed").length,
+      pendingCount: this.queue.filter((i) => i.status === 'pending').length,
+      failedCount: this.queue.filter((i) => i.status === 'failed').length,
     };
   }
 
@@ -172,7 +183,7 @@ export class OfflineManager {
    */
   enqueue(operation: string, params: unknown): OfflineQueueItem {
     if (this.queue.length >= this.config.maxQueueSize) {
-      throw new Error(`Queue is full (max ${this.config.maxQueueSize} items)`);
+      throw new InvalidStateError(`Queue is full (max ${this.config.maxQueueSize} items)`);
     }
 
     const item: OfflineQueueItem = {
@@ -210,16 +221,16 @@ export class OfflineManager {
     for (const item of pending) {
       if (!this.isOnline) break;
 
-      item.status = "submitting";
+      item.status = 'submitting';
       this.notifyListeners();
 
       try {
         const success = await this.submitCallback(item);
         if (success) {
-          item.status = "completed";
+          item.status = 'completed';
           logger.debug(`Successfully submitted: ${item.operation} (id: ${item.id})`);
         } else {
-          this.handleFailedSubmission(item, "Submission returned false");
+          this.handleFailedSubmission(item, 'Submission returned false');
         }
       } catch (error) {
         this.handleFailedSubmission(item, String(error));
@@ -230,7 +241,7 @@ export class OfflineManager {
     }
 
     // Clean up completed items
-    this.queue = this.queue.filter((i) => i.status !== "completed");
+    this.queue = this.queue.filter((i) => i.status !== 'completed');
     this.saveQueue();
     this.notifyListeners();
   }
@@ -239,12 +250,12 @@ export class OfflineManager {
    * Retry a specific failed item.
    */
   async retryItem(id: string): Promise<void> {
-    const item = this.queue.find((i) => i.id === id && i.status === "failed");
+    const item = this.queue.find((i) => i.id === id && i.status === 'failed');
     if (!item) {
-      throw new Error(`Item ${id} not found or not in failed state`);
+      throw new NotFoundError(`Item ${id} not found or not in failed state`);
     }
 
-    item.status = "pending";
+    item.status = 'pending';
     item.retries = 0;
     item.error = undefined;
     this.saveQueue();
@@ -299,17 +310,17 @@ export class OfflineManager {
     this.notifyListeners();
 
     if (online) {
-      logger.info("SDK is back online, processing queue...");
+      logger.info('SDK is back online, processing queue...');
       this.processQueue();
     } else {
-      logger.info("SDK is offline, operations will be queued");
+      logger.info('SDK is offline, operations will be queued');
     }
   }
 
   /**
    * Export queue data for persistence or debugging.
    */
-  exportData(): { queue: OfflineQueueItem[]; state: OfflineState } {
+  exportData(): { queue: ReadonlyArray<OfflineQueueItem>; state: OfflineState } {
     return {
       queue: this.getQueue(),
       state: this.getState(),
@@ -320,9 +331,9 @@ export class OfflineManager {
    * Cleanup resources.
    */
   destroy(): void {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("online", this.handleOnline);
-      window.removeEventListener("offline", this.handleOffline);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.handleOnline);
+      window.removeEventListener('offline', this.handleOffline);
     }
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
@@ -341,9 +352,9 @@ export class OfflineManager {
   };
 
   private setupEventListeners(): void {
-    if (typeof window !== "undefined") {
-      window.addEventListener("online", this.handleOnline);
-      window.addEventListener("offline", this.handleOffline);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', this.handleOnline);
+      window.addEventListener('offline', this.handleOffline);
     }
   }
 
@@ -352,10 +363,10 @@ export class OfflineManager {
     item.error = error;
 
     if (item.retries >= item.maxRetries) {
-      item.status = "failed";
+      item.status = 'failed';
       logger.error(`Failed to submit ${item.operation} after ${item.retries} retries: ${error}`);
     } else {
-      item.status = "pending";
+      item.status = 'pending';
       logger.warn(`Retry ${item.retries}/${item.maxRetries} for ${item.operation}: ${error}`);
 
       // Schedule retry
@@ -371,43 +382,80 @@ export class OfflineManager {
   }
 
   private loadQueue(): void {
+    let stored: string | null = null;
     try {
-      const stored = this.config.storage.getItem(this.config.storageKey);
-      if (stored) {
-        const parsed = JSON.parse(stored) as OfflineQueueItem[];
-        if (this.clientScope) {
-          this.queue = parsed.filter((item) =>
-            item.clientScope === this.clientScope
-          );
-        } else {
-          this.queue = parsed.filter((item) => item.clientScope === undefined);
-        }
-        logger.debug(`Loaded ${this.queue.length} items from storage`);
-      }
+      stored = this.config.storage.getItem(this.config.storageKey);
+    } catch (error) {
+      logger.error(`Failed to read queue from storage: ${error}`);
+      this.queue = [];
+      return;
+    }
+
+    if (!stored) {
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = parseFromStorage<unknown>(stored);
+
     } catch (error) {
       logger.error(`Failed to load queue from storage: ${error}`);
       this.queue = [];
+      return;
     }
+
+    if (!Array.isArray(parsed)) {
+      logger.error('Failed to load queue from storage: payload is not a list');
+      this.queue = [];
+      return;
+    }
+
+    const items: OfflineQueueItem[] = [];
+    for (const candidate of parsed) {
+      try {
+        // Rejects items whose params still carry an unrevived BigInt tag.
+        assertNoMalformedTags(candidate);
+        if (isQueueItem(candidate)) {
+          items.push(candidate);
+        } else {
+          logger.warn('Skipping offline queue item with an invalid shape');
+        }
+      } catch (error) {
+        // One unreadable item must not discard the rest of the queue.
+        logger.warn('Skipping offline queue item with malformed BigInt data', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    this.queue = items;
+    logger.debug(`Loaded ${this.queue.length} items from storage`);
   }
 
   private saveQueue(): void {
     try {
       let persisted = this.queue;
-      const existing = this.config.storage.getItem(this.config.storageKey);
+      const existing = this.config.storage.getItem(this.storageKey);
       if (existing) {
-        const parsed = JSON.parse(existing) as OfflineQueueItem[];
-        if (this.clientScope) {
-          const preserved = parsed.filter((item) =>
-            item.clientScope === undefined || item.clientScope !== this.clientScope
-          );
-          persisted = [...preserved, ...this.queue];
-        } else {
-          const preserved = parsed.filter((item) => item.clientScope !== undefined);
-          persisted = [...preserved, ...this.queue];
+        const parsed = parseFromStorage<OfflineQueueItem[]>(existing);
+        if (Array.isArray(parsed)) {
+          if (this.clientScope) {
+            const preserved = parsed.filter((item) =>
+              item.clientScope === undefined || item.clientScope !== this.clientScope
+            );
+            persisted = [...preserved, ...this.queue];
+          } else {
+            const preserved = parsed.filter((item) => item.clientScope !== undefined);
+            persisted = [...preserved, ...this.queue];
+          }
         }
       }
-      this.config.storage.setItem(this.config.storageKey, JSON.stringify(persisted));
+      this.config.storage.setItem(this.storageKey, stringifyForStorage(persisted));
+
     } catch (error) {
+      // The queue stays usable in memory; the failure is surfaced so callers
+      // do not assume the item was durably accepted.
       logger.error(`Failed to save queue to storage: ${error}`);
     }
   }

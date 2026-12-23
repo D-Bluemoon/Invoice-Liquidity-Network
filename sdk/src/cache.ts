@@ -1,4 +1,9 @@
 import { createClientScopeFingerprint } from "./client-scope";
+import { createLogger } from './logger';
+import { detachSnapshot } from './snapshot';
+import { assertNoMalformedTags, parseFromStorage, stringifyForStorage } from './storage-codec';
+
+const logger = createLogger('cache');
 
 export interface CacheEntry<T> {
   value: T;
@@ -20,7 +25,7 @@ export interface CacheStatistics {
 export interface CacheConfig {
   ttl: number;
   maxSize?: number;
-  storage?: "memory" | "localStorage";
+  storage?: 'memory' | 'localStorage';
   enabled?: boolean;
   /** Explicit namespace for shared storage. Defaults to a client-derived scope when supplied. */
   storageKey?: string;
@@ -47,12 +52,13 @@ export class Cache<T> {
   private readonly storageKey: string;
   private readonly clientScope: string | null;
   private readonly sharedStorageNamespace: boolean;
+  private lastStorageError: Error | null = null;
 
   constructor(config: CacheConfig) {
     this.config = {
       ttl: config.ttl,
       maxSize: config.maxSize ?? 1000,
-      storage: config.storage ?? "memory",
+      storage: config.storage ?? 'memory',
       enabled: config.enabled ?? true,
     };
     const derivedScope = config.clientScope
@@ -76,7 +82,7 @@ export class Cache<T> {
       hitRate: 0,
     };
 
-    if (this.config.storage === "localStorage") {
+    if (this.config.storage === 'localStorage') {
       this.loadFromStorage();
     }
   }
@@ -107,9 +113,15 @@ export class Cache<T> {
     if (!options?.forceRefresh) {
       entry.accessCount++;
       entry.lastAccessedAt = now;
+      // Move to the end of the Map's iteration order so it reads as most
+      // recently used, independent of Date.now() millisecond resolution.
+      this.cache.delete(key);
+      this.cache.set(key, entry);
       this.stats.hits++;
       this.updateHitRate();
-      return entry.value;
+      // Hand back a detached snapshot so a caller that mutates its invoice
+      // cannot rewrite what the next cache hit observes.
+      return detachSnapshot(entry.value);
     }
 
     this.stats.misses++;
@@ -124,7 +136,9 @@ export class Cache<T> {
 
     const now = Date.now();
     const entry: CacheEntry<T> = {
-      value,
+      // Store a canonical snapshot so mutating the caller's value afterwards
+      // cannot change what later cache hits observe.
+      value: detachSnapshot(value),
       expiresAt: now + (ttl ?? this.config.ttl),
       createdAt: now,
       accessCount: 0,
@@ -139,7 +153,7 @@ export class Cache<T> {
     this.cache.set(key, entry);
     this.stats.sets++;
 
-    if (this.config.storage === "localStorage") {
+    if (this.config.storage === 'localStorage') {
       this.saveToStorage();
     }
   }
@@ -148,7 +162,7 @@ export class Cache<T> {
     const deleted = this.cache.delete(key);
     if (deleted) {
       this.stats.deletes++;
-      if (this.config.storage === "localStorage") {
+      if (this.config.storage === 'localStorage') {
         this.saveToStorage();
       }
     }
@@ -157,11 +171,18 @@ export class Cache<T> {
 
   clear(): void {
     this.cache.clear();
-    if (this.config.storage === "localStorage") {
-      if (this.sharedStorageNamespace) {
-        this.saveToStorage(true);
-      } else {
-        localStorage.removeItem(this.storageKey);
+    if (this.config.storage === 'localStorage') {
+      try {
+        if (this.sharedStorageNamespace) {
+          this.saveToStorage(true);
+        } else {
+          localStorage.removeItem(this.storageKey);
+        }
+        this.lastStorageError = null;
+      } catch (error) {
+        this.recordStorageError('Failed to clear cache in localStorage', error);
+      }
+
       }
     }
   }
@@ -181,7 +202,7 @@ export class Cache<T> {
       this.cache.clear();
     }
 
-    if (count > 0 && this.config.storage === "localStorage") {
+    if (count > 0 && this.config.storage === 'localStorage') {
       this.saveToStorage();
     }
 
@@ -204,20 +225,9 @@ export class Cache<T> {
   }
 
   private evictLRU(): void {
-    let lruKey: string | null = null;
-    let lruTime = Infinity;
-    let lruAccessCount = Infinity;
-
-    for (const [key, entry] of this.cache.entries()) {
-      if (
-        entry.lastAccessedAt < lruTime
-        || (entry.lastAccessedAt === lruTime && entry.accessCount < lruAccessCount)
-      ) {
-        lruTime = entry.lastAccessedAt;
-        lruAccessCount = entry.accessCount;
-        lruKey = key;
-      }
-    }
+    // Map iteration order tracks recency (get() re-inserts touched entries
+    // at the end), so the least recently used entry is simply the first one.
+    const lruKey = this.cache.keys().next().value ?? null;
 
     if (lruKey) {
       this.cache.delete(lruKey);
@@ -240,40 +250,101 @@ export class Cache<T> {
       if (this.sharedStorageNamespace) {
         const existing = localStorage.getItem(this.storageKey);
         if (existing) {
-          const parsed = JSON.parse(existing) as [string, CacheEntry<T>, string?][];
-          const preserved = parsed.filter(([, , scope]) =>
-            scope !== this.clientScope
-          );
-          persisted = clearScope ? preserved : [...preserved, ...persisted];
+          const parsed = parseFromStorage<[string, CacheEntry<T>, string?][]>(existing);
+          if (Array.isArray(parsed)) {
+            const preserved = parsed.filter(([, , scope]) =>
+              scope !== this.clientScope
+            );
+            persisted = clearScope ? preserved : [...preserved, ...persisted];
+          }
         }
       }
 
-      const serialized = JSON.stringify(persisted);
+      const serialized = stringifyForStorage(persisted);
+
       localStorage.setItem(this.storageKey, serialized);
+      this.lastStorageError = null;
     } catch (error) {
-      // Silently fail if localStorage is not available or quota exceeded
+      // The in-memory entry survives, but durability was not achieved — make
+      // that visible instead of silently claiming the value was persisted.
+      this.recordStorageError('Failed to persist cache to localStorage', error);
     }
   }
 
   private loadFromStorage(): void {
+    let serialized: string | null = null;
     try {
-      const serialized = localStorage.getItem(this.storageKey);
-      if (serialized) {
-        const entries = JSON.parse(serialized) as [string, CacheEntry<T>, string?][];
-        const now = Date.now();
-        
-        for (const [key, entry, scope] of entries) {
-          if (this.clientScope && scope !== this.clientScope) continue;
-          if (!this.clientScope && scope !== undefined) continue;
-          // Only load non-expired entries
-          if (entry.expiresAt > now) {
-            this.cache.set(key, entry);
-          }
-        }
-      }
+      serialized = localStorage.getItem(this.storageKey);
+      this.lastStorageError = null;
     } catch (error) {
-      // Silently fail if localStorage is not available
+      this.recordStorageError('Failed to read cache from localStorage', error);
+      return;
     }
+
+    if (!serialized) {
+      return;
+    }
+
+    let entries: unknown;
+    try {
+      entries = parseFromStorage<unknown>(serialized);
+    } catch (error) {
+      this.recordStorageError('Failed to parse cache from localStorage', error);
+      return;
+    }
+
+    if (!Array.isArray(entries)) {
+      this.recordStorageError(
+        'Failed to load cache from localStorage: payload is not a list',
+        new Error('unexpected cache payload shape')
+      );
+      return;
+    }
+
+    const now = Date.now();
+    for (const candidate of entries) {
+      try {
+        if (!Array.isArray(candidate) || candidate.length < 2) {
+          continue;
+        }
+        const scope = candidate[2] as string | undefined;
+        if (this.clientScope && scope !== this.clientScope) continue;
+        if (!this.clientScope && scope !== undefined) continue;
+
+        }
+        const [key, entry] = candidate as [unknown, CacheEntry<T>];
+        if (typeof key !== 'string' || entry === null || typeof entry !== 'object') {
+          continue;
+        }
+        // Rejects entries whose payload still carries an unrevived BigInt tag.
+        assertNoMalformedTags(entry);
+        // Only load non-expired entries; TTL metadata is preserved verbatim.
+        if (typeof entry.expiresAt === 'number' && entry.expiresAt > now) {
+          this.cache.set(key, entry);
+        }
+      } catch (error) {
+        // A single unreadable entry must not discard the rest of the payload.
+        logger.warn('Skipping unreadable cache entry', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  private recordStorageError(message: string, error: unknown): void {
+    const normalized =
+      error instanceof Error ? error : new Error(error === undefined ? message : String(error));
+    this.lastStorageError = normalized;
+    logger.warn(message, { error: normalized.message });
+  }
+
+  /**
+   * The most recent localStorage read/write failure, or `null` when the last
+   * persistence attempt succeeded (or persistence is disabled). Callers that
+   * care about durability can check this after a `set`.
+   */
+  getLastStorageError(): Error | null {
+    return this.lastStorageError;
   }
 
   getSize(): number {

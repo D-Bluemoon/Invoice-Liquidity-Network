@@ -8,12 +8,21 @@
 // ── Types ──────────────────────────────────────────────────────────────────
 
 export type PaymentStatus =
-  | "pending"
-  | "scheduled"
-  | "processing"
-  | "completed"
-  | "failed"
-  | "cancelled";
+  | 'pending'
+  | 'scheduled'
+  | 'processing'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'uncertain';
+
+export type PaymentFailureKind = 'retryable' | 'terminal' | 'uncertain';
+
+export interface PaymentSchedulerOptions {
+  maxAttempts?: number;
+  retryBackoffSeconds?: number;
+  now?: () => number;
+}
 
 export interface TokenAmount {
   tokenId: string;
@@ -23,6 +32,7 @@ export interface TokenAmount {
 
 export interface PartialPaymentParams {
   invoiceId: bigint;
+  address?: string;
   /** Amount to pay in this installment (in smallest token units). */
   amount: bigint;
   tokenId: string;
@@ -32,6 +42,7 @@ export interface PartialPaymentParams {
 
 export interface MultiTokenPaymentParams {
   invoiceId: bigint;
+  address?: string;
   /** Token amounts to combine for this payment. */
   tokens: TokenAmount[];
   /** Optional memo to attach to the payment transaction. */
@@ -41,6 +52,7 @@ export interface MultiTokenPaymentParams {
 export interface ScheduledPayment {
   id: string;
   invoiceId: bigint;
+  address?: string;
   tokenId: string;
   amount: bigint;
   scheduledAt: string;
@@ -49,6 +61,10 @@ export interface ScheduledPayment {
   memo?: string;
   createdAt: string;
   updatedAt: string;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt?: number;
+  failureKind?: PaymentFailureKind;
   executedAt?: string;
   failureReason?: string;
   txHash?: string;
@@ -56,6 +72,7 @@ export interface ScheduledPayment {
 
 export interface SchedulePaymentParams {
   invoiceId: bigint;
+  address?: string;
   tokenId: string;
   amount: bigint;
   executeAt: number | Date;
@@ -65,6 +82,7 @@ export interface SchedulePaymentParams {
 export interface PaymentRecord {
   id: string;
   invoiceId: bigint;
+  address?: string;
   type: "partial" | "full" | "multi-token" | "scheduled";
   status: PaymentStatus;
   tokens: TokenAmount[];
@@ -81,6 +99,10 @@ export interface PaymentVerificationResult {
   invoiceId: bigint;
   expectedAmount: bigint;
   paidAmount: bigint;
+  /** Amount represented by completed records held by this SDK instance. */
+  localPaidAmount: bigint;
+  /** Amount reported by the invoice on chain, including outside-SDK payments. */
+  onChainFundedAmount: bigint;
   remainingAmount: bigint;
   isFullyPaid: boolean;
   payments: PaymentRecord[];
@@ -106,11 +128,19 @@ function generateId(): string {
   return `pay_${timestamp}_${random}`;
 }
 
+function cloneRecord(record: PaymentRecord): PaymentRecord {
+  return { ...record, tokens: record.tokens.map((token) => ({ ...token })) };
+}
+
+function cloneScheduled(payment: ScheduledPayment): ScheduledPayment {
+  return { ...payment };
+}
+
 // ── Client interface ───────────────────────────────────────────────────────
 
 export interface PaymentClient {
   /** Fund an invoice with a specific amount and token. */
-  fundInvoice(invoiceId: bigint, amount?: bigint): Promise<{ hash: string }>;
+  fundInvoice(invoiceId: bigint, amount?: bigint, tokenId?: string): Promise<{ hash: string }>;
   /** Get an invoice by its ID. */
   getInvoice(invoiceId: bigint): Promise<{
     id: bigint;
@@ -128,9 +158,15 @@ export class PaymentProcessor {
   private readonly history: Map<string, PaymentRecord> = new Map();
   private readonly scheduledPayments: Map<string, ScheduledPayment> = new Map();
   private schedulerTimer?: ReturnType<typeof setInterval>;
+  private readonly maxAttempts: number;
+  private readonly retryBackoffSeconds: number;
+  private readonly now: () => number;
 
-  constructor(client: PaymentClient) {
+  constructor(client: PaymentClient, options: PaymentSchedulerOptions = {}) {
     this.client = client;
+    this.maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 3));
+    this.retryBackoffSeconds = Math.max(1, Math.floor(options.retryBackoffSeconds ?? 30));
+    this.now = options.now ?? Date.now;
   }
 
   // ── Partial payments ─────────────────────────────────────────────────────
@@ -140,7 +176,7 @@ export class PaymentProcessor {
    * The amount must be less than or equal to the remaining unfunded balance.
    */
   async payPartial(params: PartialPaymentParams): Promise<PaymentRecord> {
-    const { invoiceId, amount, tokenId, memo } = params;
+    const { invoiceId, address, amount, tokenId, memo } = params;
 
     const invoice = await this.client.getInvoice(invoiceId);
     const funded = invoice.fundedAmount ?? 0n;
@@ -158,6 +194,7 @@ export class PaymentProcessor {
     const record: PaymentRecord = {
       id: generateId(),
       invoiceId,
+      ...(address === undefined ? {} : { address }),
       type: "partial",
       status: "processing",
       tokens: [{ tokenId, amount }],
@@ -169,8 +206,8 @@ export class PaymentProcessor {
     this.history.set(record.id, record);
 
     try {
-      const result = await this.client.fundInvoice(invoiceId, amount);
-      record.status = "completed";
+      const result = await this.client.fundInvoice(invoiceId, amount, tokenId);
+      record.status = 'completed';
       record.txHash = result.hash;
       record.completedAt = new Date().toISOString();
     } catch (err) {
@@ -181,7 +218,7 @@ export class PaymentProcessor {
       this.history.set(record.id, { ...record });
     }
 
-    return record;
+    return cloneRecord(record);
   }
 
   // ── Multi-token payments ─────────────────────────────────────────────────
@@ -192,7 +229,7 @@ export class PaymentProcessor {
    * error is surfaced after partial completion.
    */
   async payMultiToken(params: MultiTokenPaymentParams): Promise<PaymentRecord[]> {
-    const { invoiceId, tokens, memo } = params;
+    const { invoiceId, address, tokens, memo } = params;
 
     if (tokens.length === 0) {
       throw new Error("At least one token amount is required for a multi-token payment");
@@ -208,6 +245,7 @@ export class PaymentProcessor {
       const record: PaymentRecord = {
         id: generateId(),
         invoiceId,
+        ...(address === undefined ? {} : { address }),
         type: "multi-token",
         status: "processing",
         tokens: [{ tokenId, amount, symbol }],
@@ -219,8 +257,8 @@ export class PaymentProcessor {
       this.history.set(record.id, record);
 
       try {
-        const result = await this.client.fundInvoice(invoiceId, amount);
-        record.status = "completed";
+        const result = await this.client.fundInvoice(invoiceId, amount, tokenId);
+        record.status = 'completed';
         record.txHash = result.hash;
         record.completedAt = new Date().toISOString();
       } catch (err) {
@@ -234,7 +272,7 @@ export class PaymentProcessor {
       records.push(record);
     }
 
-    return records;
+    return records.map(cloneRecord);
   }
 
   // ── Payment scheduling ────────────────────────────────────────────────────
@@ -245,11 +283,17 @@ export class PaymentProcessor {
    */
   schedulePayment(params: SchedulePaymentParams): ScheduledPayment {
     const { invoiceId, tokenId, amount, executeAt, memo } = params;
-    const executeAtTs =
-      executeAt instanceof Date ? Math.floor(executeAt.getTime() / 1000) : executeAt;
+    const executeAtMs = executeAt instanceof Date ? executeAt.getTime() : executeAt * 1000;
+    if (!Number.isFinite(executeAtMs)) {
+      throw new ValidationError('executeAt must be a finite timestamp or valid Date');
+    }
+    // Numeric timestamps are expressed in seconds; fractional seconds are
+    // deliberately truncated to match Date conversion and ledger granularity.
+    const executeAtTs = Math.floor(executeAtMs / 1000);
+    const nowTs = Math.floor(this.now() / 1000);
 
-    if (executeAtTs <= Math.floor(Date.now() / 1000)) {
-      throw new RangeError("executeAt must be in the future");
+    if (!Number.isSafeInteger(executeAtTs) || executeAtTs <= nowTs) {
+      throw new ValidationError('executeAt must be in the future');
     }
     if (amount <= 0n) {
       throw new RangeError("Scheduled payment amount must be greater than zero");
@@ -258,18 +302,21 @@ export class PaymentProcessor {
     const scheduled: ScheduledPayment = {
       id: generateId(),
       invoiceId,
+      ...(address === undefined ? {} : { address }),
       tokenId,
       amount,
-      scheduledAt: new Date().toISOString(),
+      scheduledAt: new Date(this.now()).toISOString(),
       executeAt: executeAtTs,
       status: "scheduled",
       memo,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: new Date(this.now()).toISOString(),
+      updatedAt: new Date(this.now()).toISOString(),
+      attempts: 0,
+      maxAttempts: this.maxAttempts,
     };
 
     this.scheduledPayments.set(scheduled.id, scheduled);
-    return scheduled;
+    return cloneScheduled(scheduled);
   }
 
   /**
@@ -287,7 +334,7 @@ export class PaymentProcessor {
     payment.status = "cancelled";
     payment.updatedAt = new Date().toISOString();
     this.scheduledPayments.set(id, payment);
-    return payment;
+    return cloneScheduled(payment);
   }
 
   /**
@@ -317,26 +364,42 @@ export class PaymentProcessor {
   }
 
   private async runSchedulerTick(): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
+    const now = Math.floor(this.now() / 1000);
 
     for (const [id, payment] of this.scheduledPayments) {
-      if (payment.status !== "scheduled" || payment.executeAt > now) continue;
+      if (
+        payment.status !== 'scheduled' ||
+        payment.executeAt > now ||
+        (payment.nextRetryAt !== undefined && payment.nextRetryAt > now)
+      ) continue;
 
-      payment.status = "processing";
-      payment.updatedAt = new Date().toISOString();
+      payment.status = 'processing';
+      payment.attempts += 1;
+      payment.updatedAt = new Date(this.now()).toISOString();
       this.scheduledPayments.set(id, payment);
 
       try {
-        const result = await this.client.fundInvoice(payment.invoiceId, payment.amount);
-        payment.status = "completed";
+        const result = await this.client.fundInvoice(payment.invoiceId, payment.amount, payment.tokenId);
+        payment.status = 'completed';
         payment.txHash = result.hash;
-        payment.executedAt = new Date().toISOString();
+        payment.executedAt = new Date(this.now()).toISOString();
+        payment.nextRetryAt = undefined;
+        payment.failureKind = undefined;
       } catch (err) {
-        payment.status = "failed";
         payment.failureReason = err instanceof Error ? err.message : String(err);
+        payment.failureKind = classifyPaymentFailure(err);
+        payment.nextRetryAt = undefined;
+        if (payment.failureKind === 'uncertain') {
+          payment.status = 'uncertain';
+        } else if (payment.failureKind === 'retryable' && payment.attempts < payment.maxAttempts) {
+          payment.status = 'scheduled';
+          payment.nextRetryAt = now + this.retryBackoffSeconds * 2 ** (payment.attempts - 1);
+        } else {
+          payment.status = 'failed';
+        }
       }
 
-      payment.updatedAt = new Date().toISOString();
+      payment.updatedAt = new Date(this.now()).toISOString();
       this.scheduledPayments.set(id, { ...payment });
     }
   }
@@ -346,7 +409,7 @@ export class PaymentProcessor {
    */
   getScheduledPayments(status?: PaymentStatus): ScheduledPayment[] {
     const all = Array.from(this.scheduledPayments.values());
-    return status ? all.filter((p) => p.status === status) : all;
+    return (status ? all.filter((p) => p.status === status) : all).map(cloneScheduled);
   }
 
   // ── Payment verification ──────────────────────────────────────────────────
@@ -384,10 +447,12 @@ export class PaymentProcessor {
       verified: issues.length === 0,
       invoiceId,
       expectedAmount,
-      paidAmount: fundedOnChain,
+      paidAmount,
+      localPaidAmount: paidAmount,
+      onChainFundedAmount: fundedOnChain,
       remainingAmount,
       isFullyPaid,
-      payments: invoicePayments,
+      payments: invoicePayments.map(cloneRecord),
       verifiedAt: new Date().toISOString(),
       issues,
     };
@@ -403,6 +468,9 @@ export class PaymentProcessor {
 
     if (options.invoiceId !== undefined) {
       records = records.filter((r) => r.invoiceId === options.invoiceId);
+    }
+    if (options.address !== undefined) {
+      records = records.filter((r) => r.address === options.address);
     }
     if (options.status) {
       records = records.filter((r) => r.status === options.status);
@@ -431,7 +499,7 @@ export class PaymentProcessor {
       records = records.slice(0, options.limit);
     }
 
-    return records;
+    return records.map(cloneRecord);
   }
 
   /**
@@ -464,6 +532,18 @@ export class PaymentProcessor {
   clearHistory(): void {
     this.history.clear();
   }
+}
+
+function classifyPaymentFailure(error: unknown): PaymentFailureKind {
+  if (typeof error === 'object' && error !== null) {
+    const kind = (error as { failureKind?: PaymentFailureKind }).failureKind;
+    if (kind) return kind;
+    const code = (error as { code?: string }).code?.toLowerCase();
+    if (code === 'timeout' || code === 'network' || code === 'temporarily_unavailable') {
+      return 'retryable';
+    }
+  }
+  return 'terminal';
 }
 
 // ── Convenience factory ────────────────────────────────────────────────────

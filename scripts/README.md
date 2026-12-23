@@ -46,7 +46,10 @@ Tests mock `spawnSync` to avoid network access and verify argument construction,
 
 | Script | Purpose |
 |---|---|
-| `check-licenses.js` | Validates dependency licenses against an allowlist. Called by `dependency-audit.js licenses`. |
+| `check-licenses.js` | Validates dependency licenses against an allowlist. Called by `dependency-audit.js licenses`. Detects stale allowlist entries and stale OWN_PACKAGES exemptions. |
+| `check-dependency-confusion.mjs` | Audits pnpm lockfile for dependency confusion by dynamically discovering workspace package names and checking against all known registries. |
+| `check-commit-convention.mjs` | Validates commit / PR-title convention consistency, including edge cases for merge commits, release automation, and reverts. |
+| `check-bundle-size.js` | Checks bundle size budgets. Detects stale thresholds and guards against false success when files are missing or budgets are empty. |
 | `check-compatibility.ts` | Validates that contract, SDK, and frontend versions in `docs/cross-repo-dependencies.md` match the actual codebase. |
 | `check-bundle-size.js` | Checks bundle size budgets. |
 | `check-changeset-dependents.mjs` | Validates changeset files reference correct packages. |
@@ -54,7 +57,12 @@ Tests mock `spawnSync` to avoid network access and verify argument construction,
 | `check-no-duplicate-types.mjs` | Detects duplicate TypeScript type definitions across packages. |
 | `check-no-foreign-lockfiles.mjs` | Ensures only pnpm lockfiles are present (no npm/yarn). |
 | `validate-packages.mjs` | Validates package.json fields across the monorepo. |
+| `check-monorepo-map-drift.mjs` | Cross-references `docs/monorepo-map.md` status against each package's `package.json` (name, `deprecated` notice, publish intent). Advisory; run `pnpm drift:check`. |
 | `mainnet-checklist-parser.js` | Parses the mainnet launch checklist markdown and updates issue statuses. |
+| `validate-mainnet-launch-evidence.mjs` | Validates per-row artifact links and, in launch mode, downloads and verifies current independent external audit evidence. |
+| `check-mainnet-launch-readiness.mjs` | Validates checklist ownership, freshness, local evidence, independent sign-off, and prelaunch readiness; writes an operator report. |
+| `hardening/on-call-escalation-handoff.mjs` | Validates the named on-call ownership, escalation SLAs, and current handoff manifest for #1329; fails closed on placeholders, overdue handoffs, or drifted evidence. |
+| `hardening/mainnet-go-no-go-tabletop.mjs` | Validates the seven-scenario, independently reviewed go/no-go tabletop record for #1330; returns GO only for fresh, fully evidenced, unblocked records. |
 | `generate-types.ts` | Generates shared TypeScript types from contract specs. |
 | `deploy.ts` | Deployment orchestration for Soroban contracts. |
 | `migrate.ts` | Database migration runner. |
@@ -63,3 +71,4 @@ Tests mock `spawnSync` to avoid network access and verify argument construction,
 | `load-test-notifications.ts` | Notifications service load testing. |
 | `profile.ts` | Performance profiling utility. |
 | `verify-deployment.ts` | Post-deployment verification checks. |
+| `bulk-create-issues.py` | Bulk-creates GitHub issues from a mustache-style Markdown template + RFC 4180 CSV data. Defaults to a dry-run preview; pass `--live` to actually create issues. Backs the `Bulk Issue Create` workflow (`.github/workflows/bulk-issue-create.yml`). |

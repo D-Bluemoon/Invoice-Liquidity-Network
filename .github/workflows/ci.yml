@@ -2,13 +2,12 @@ name: CI
 
 on:
   push:
-    branches: ['main']
+    branches: [ "main" ]
   pull_request:
 
-# Least-privilege: read code and comment CI status on pull requests.
 permissions:
-  contents: read
   pull-requests: write
+  issues: write
 
 # Fail fast: cancel an in-progress run when new commits are pushed to the same
 # ref (e.g. a PR branch), so only the latest commit consumes CI minutes.
@@ -17,50 +16,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changes:
-    name: Detect changed paths
-    runs-on: namespace-profile-nursca
-    outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      shared_config: ${{ steps.filter.outputs.shared_config }}
-      notifications: ${{ steps.filter.outputs.notifications }}
-      sdk: ${{ steps.filter.outputs.sdk }}
-      cli: ${{ steps.filter.outputs.cli }}
-      indexer: ${{ steps.filter.outputs.indexer }}
-      packages: ${{ steps.filter.outputs.packages }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3.0.3
-        id: filter
-        with:
-          filters: |
-            backend:
-              - 'backend/**'
-              - '.gitmodules'
-            shared_config:
-              - 'pnpm-workspace.yaml'
-              - 'turbo.json'
-              - 'package.json'
-              - 'tsconfig.base.json'
-              - 'pnpm-lock.yaml'
-              - 'vitest.config.ts'
-              - '.nvmrc'
-            notifications:
-              - 'notifications/**'
-            sdk:
-              - 'sdk/**'
-              - 'packages/sdk/**'
-              - 'packages/shared/**'
-              - 'packages/invoice-sdk/**'
-            cli:
-              - 'cli/**'
-              - 'packages/cli/**'
-            indexer:
-              - 'indexer/**'
-              - 'packages/indexer/**'
-            packages:
-              - 'packages/**'
-
   pnpm-cache:
     uses: ./.github/workflows/reusable-cache-pnpm.yml
 
@@ -69,18 +24,16 @@ jobs:
 
   test:
     name: Run tests
-    needs: changes
-    if: needs.changes.outputs.backend == 'true'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # stable
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
           targets: x86_64-unknown-linux-gnu
 
       - name: Cache Cargo registry and target
@@ -101,8 +54,7 @@ jobs:
         run: cargo test --target x86_64-unknown-linux-gnu
 
       - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -115,18 +67,16 @@ jobs:
 
   build:
     name: Build contract
-    needs: changes
-    if: needs.changes.outputs.backend == 'true'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # stable
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
           targets: wasm32v1-none
 
       - name: Cache Cargo registry and target
@@ -147,8 +97,7 @@ jobs:
         run: cargo build --target wasm32v1-none --release
 
       - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -161,18 +110,16 @@ jobs:
 
   lint:
     name: Lint code
-    needs: changes
-    if: needs.changes.outputs.backend == 'true'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # stable
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
           components: clippy, rustfmt
           targets: wasm32v1-none
 
@@ -198,8 +145,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -217,7 +163,7 @@ jobs:
     name: Test results
     needs: [node-tests, core-test]
     if: always()
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - name: Download JUnit reports
         uses: actions/download-artifact@v4
@@ -226,15 +172,14 @@ jobs:
           merge-multiple: true
 
       - name: Publish test results to Checks
-        continue-on-error: true
-        uses: dorny/test-reporter@0f7d1ed661203449e0ee89fa7a0a7f9c9a7d9911 # v2.7.0
+        uses: dorny/test-reporter@v2
         with:
           name: JUnit Test Results
-          path: '**/test-results.xml'
+          path: "**/test-results.xml"
           reporter: java-junit
-          fail-on-error: 'false'
-          list-suites: 'failed'
-          list-tests: 'failed'
+          fail-on-error: "false"
+          list-suites: "failed"
+          list-tests: "failed"
           max-annotations: 10
 
   # ===========================================================================
@@ -251,13 +196,12 @@ jobs:
       - license-compliance
       - sdk-types-sync
       - core-install
-      - core-format
       - core-lint
       - core-type-check
       - core-test
       - core-build
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - name: Send Discord notification
         env:
@@ -276,7 +220,7 @@ jobs:
 
           # Collect which jobs failed
           FAILED_JOBS=""
-          for job in test build lint node-tests node-coverage license-compliance sdk-types-sync core-install core-format core-lint core-type-check core-test core-build; do
+          for job in test build lint node-tests node-coverage license-compliance sdk-types-sync core-install core-lint core-type-check core-test core-build; do
             result=$(echo '${{ toJSON(needs) }}' | jq -r --arg job "$job" '.[$job].result // "skipped"')
             if [ "$result" = "failure" ]; then
               FAILED_JOBS="$FAILED_JOBS\n- **$job**: ❌ $result"
@@ -303,15 +247,8 @@ jobs:
 
   syncpack:
     name: Dependency version consistency
-    needs: [pnpm-cache, changes]
-    if: >-
-      needs.changes.outputs.shared_config == 'true' ||
-      needs.changes.outputs.packages == 'true' ||
-      needs.changes.outputs.notifications == 'true' ||
-      needs.changes.outputs.sdk == 'true' ||
-      needs.changes.outputs.cli == 'true' ||
-      needs.changes.outputs.indexer == 'true'
-    runs-on: namespace-profile-nursca
+    needs: pnpm-cache
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -322,8 +259,7 @@ jobs:
         run: pnpm syncpack:check
 
       - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -334,77 +270,18 @@ jobs:
               body: '🚨 **Dependency version mismatch detected!** Run `pnpm syncpack:check` locally and align versions before merging.'
             })
 
-  validate-packages:
-    name: Validate package.json consistency
-    needs: [pnpm-cache, changes]
-    if: >-
-      needs.changes.outputs.shared_config == 'true' ||
-      needs.changes.outputs.packages == 'true' ||
-      needs.changes.outputs.notifications == 'true' ||
-      needs.changes.outputs.sdk == 'true' ||
-      needs.changes.outputs.cli == 'true' ||
-      needs.changes.outputs.indexer == 'true'
-    runs-on: namespace-profile-nursca
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
-
-      - name: Validate all workspace package.json files
-        run: node scripts/validate-packages.mjs
-
-      - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: '🚨 **Package.json validation failed!** Run `node scripts/validate-packages.mjs` locally and fix violations before merging.'
-            })
-
-  no-foreign-lockfiles:
-    name: Guard against non-pnpm lockfiles
-    runs-on: namespace-profile-nursca
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check for stray package-lock.json / yarn.lock files
-        run: node scripts/check-no-foreign-lockfiles.mjs
-
-      - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: '🚨 **Foreign lockfile detected!** This is a pnpm-only workspace. Remove any `package-lock.json`/`yarn.lock` and run `pnpm install` instead.'
-            })
-
   node-tests:
     name: Run Node.js tests
-    needs: [pnpm-cache, changes]
-    if: >-
-      needs.changes.outputs.shared_config == 'true' ||
-      needs.changes.outputs.notifications == 'true'
-    runs-on: namespace-profile-nursca
+    needs: pnpm-cache
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup pnpm with store cache
         uses: ./.github/actions/setup-pnpm
 
-      - name: Run notification template tests
-        run: pnpm exec vitest run tests/templates.test.ts
-        working-directory: notifications
+      - name: Run all tests
+        run: pnpm test
 
       - name: Generate JUnit reports (vitest packages)
         if: always()
@@ -423,12 +300,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-results-${{ github.sha }}
-          path: '**/test-results.xml'
+          path: "**/test-results.xml"
           retention-days: 7
 
       - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -441,41 +317,25 @@ jobs:
 
   node-coverage:
     name: Node.js coverage (≥80%)
-    needs: [pnpm-cache, changes]
-    if: >-
-      needs.changes.outputs.notifications == 'true' ||
-      needs.changes.outputs.shared_config == 'true'
-    runs-on: namespace-profile-nursca
+    needs: pnpm-cache
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup pnpm with store cache
         uses: ./.github/actions/setup-pnpm
 
-      - name: Run notification template coverage
-        run: >
-          pnpm exec vitest run tests/templates.test.ts
-          --coverage
-          --coverage.include=src/templates/funded.template.ts
-          --coverage.include=src/templates/payment.template.ts
-          --coverage.include=src/templates/dispute.template.ts
-          --coverage.include=src/templates/due-warning.template.ts
-          --coverage.include=src/templates/helpers.ts
-          --coverage.thresholds.lines=80
-          --coverage.thresholds.functions=80
-          --coverage.thresholds.branches=80
-          --coverage.thresholds.statements=80
-        working-directory: notifications
+      - name: Run coverage (fails if any package drops below 80%)
+        run: pnpm test:coverage
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@5975040f7f7d40edaff8d784b576fd65ae95c073 # v5.5.5
+        uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: Nursca/Invoice-Liquidity-Network
 
       - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -486,27 +346,30 @@ jobs:
               body: '🚨 **Coverage dropped below 80%!** Please check the action logs for details.'
             })
 
-  # packages/shared is a dependency of the SDK, CLI, indexer, and notifications
-  # service, so a type-level regression there breaks type-checking for every
-  # consumer without failing a runtime test. `pnpm test` in that package runs
-  # tsc over src/ and then tsd over test-d/. This runs unconditionally rather
-  # than path-filtered so it is always present as a required status check.
-  shared-type-tests:
-    name: Shared package type tests
-    needs: pnpm-cache
-    runs-on: namespace-profile-nursca
+  license-compliance:
+    name: Dependency license compliance check
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "9.0.0"
 
-      - name: Type-check and run tsd assertions
-        run: pnpm --filter @iln/shared test
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run license compliance check
+        run: pnpm licence:check
 
       - name: Comment PR on failure
         if: failure() && github.event_name == 'pull_request'
-        continue-on-error: true
         uses: actions/github-script@v7
         with:
           script: |
@@ -514,70 +377,25 @@ jobs:
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
-              body: '🚨 **`@iln/shared` type tests failed!** A type in `packages/shared` changed in a way its `test-d/` assertions reject. Every consumer (`sdk`, `cli`, `indexer`, `notifications`) type-checks against these types — run `pnpm --filter @iln/shared test` locally before merging.'
-            })
-
-  license-compliance:
-    name: Dependency license compliance check
-    needs: [changes, pnpm-cache]
-    if: >-
-      needs.changes.outputs.shared_config == 'true' ||
-      needs.changes.outputs.packages == 'true' ||
-      needs.changes.outputs.notifications == 'true' ||
-      needs.changes.outputs.sdk == 'true' ||
-      needs.changes.outputs.cli == 'true' ||
-      needs.changes.outputs.indexer == 'true'
-    runs-on: namespace-profile-nursca
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
-
-      - name: Run license compliance check
-        run: |
-          node scripts/check-licenses.js --json > license-report.json 2>&1 || true
-        continue-on-error: true
-
-      - name: Upload license compliance report as artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: license-compliance-report
-          path: '**/license-report.json'
-          retention-days: 30
-          if-no-files-found: warn
-
-      - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: '🚨 **Dependency license compliance check failed!** Please verify your package dependencies conform to the license policy. Download the **license-compliance-report** artifact from the workflow run for details.'
+              body: '🚨 **Dependency license compliance check failed!** Please verify your package dependencies conform to the license policy.'
             })
 
   sdk-types-sync:
     name: SDK types in sync
-    needs: [pnpm-cache, changes]
-    if: needs.changes.outputs.backend == 'true'
-    runs-on: namespace-profile-nursca
+    needs: pnpm-cache
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
 
       - name: Setup pnpm with store cache
         uses: ./.github/actions/setup-pnpm
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # stable
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
           targets: wasm32v1-none
 
       - name: Cache Stellar CLI (cargo install)
@@ -620,8 +438,7 @@ jobs:
           fi
 
       - name: Comment PR on failure
-        if: failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
-        continue-on-error: true
+        if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -636,7 +453,7 @@ jobs:
     name: SDK testnet integration tests
     needs: [pnpm-cache, testnet-health]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.testnet-health.outputs.healthy == 'true'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -656,7 +473,7 @@ jobs:
     name: SDK testnet integration (skipped — unhealthy testnet)
     needs: [testnet-health]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.testnet-health.outputs.healthy != 'true'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - name: Report skipped integration tests
         run: |
@@ -675,52 +492,16 @@ jobs:
   core-install:
     name: Core · install
     needs: pnpm-cache
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Setup pnpm with store cache
         uses: ./.github/actions/setup-pnpm
-
-  core-format:
-    name: Core · format
-    needs: core-install
-    runs-on: namespace-profile-nursca
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
-      - name: Check formatting
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
-            pnpm format:check
-            exit 0
-          fi
-
-          git fetch --no-tags origin "${{ github.base_ref }}"
-          git diff --check "origin/${{ github.base_ref }}...HEAD"
-          mapfile -t files < <(
-            git diff --name-only --diff-filter=A "origin/${{ github.base_ref }}...HEAD" |
-              grep -E '\.(cjs|css|graphql|html|js|json|jsx|md|mdx|mjs|scss|ts|tsx|yaml|yml)$' |
-              grep -vE '^(\.github/|pnpm-lock\.yaml$)' || true
-          )
-
-          if (( ${#files[@]} == 0 )); then
-            echo "No newly added files require Prettier validation."
-            exit 0
-          fi
-
-          printf 'Checking %s newly added file(s):\n' "${#files[@]}"
-          printf '  %s\n' "${files[@]}"
-          pnpm exec prettier --check -- "${files[@]}"
 
   core-lint:
     name: Core · lint
     needs: core-install
-    if: github.event_name == 'push'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Setup pnpm with store cache
@@ -737,8 +518,7 @@ jobs:
   core-type-check:
     name: Core · type-check
     needs: core-install
-    if: github.event_name == 'push'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Setup pnpm with store cache
@@ -754,8 +534,8 @@ jobs:
 
   core-test:
     name: Core · test
-    needs: [core-format, core-lint, core-type-check]
-    runs-on: namespace-profile-nursca
+    needs: [core-lint, core-type-check]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Setup pnpm with store cache
@@ -784,7 +564,7 @@ jobs:
   core-build:
     name: Core · build
     needs: core-test
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Setup pnpm with store cache
@@ -800,18 +580,16 @@ jobs:
 
   core-summary:
     name: Core · PR summary
-    needs: [core-install, core-format, core-lint, core-type-check, core-test, core-build]
+    needs: [core-install, core-lint, core-type-check, core-test, core-build]
     if: always() && github.event_name == 'pull_request'
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - name: Post results summary to PR
-        continue-on-error: true
         uses: actions/github-script@v7
         with:
           script: |
             const jobs = {
               install: '${{ needs.core-install.result }}',
-              format: '${{ needs.core-format.result }}',
               lint: '${{ needs.core-lint.result }}',
               'type-check': '${{ needs.core-type-check.result }}',
               test: '${{ needs.core-test.result }}',

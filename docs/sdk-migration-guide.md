@@ -1,8 +1,75 @@
 # SDK Migration Guide
 
-This guide details the steps required to upgrade your application to the latest version of the Invoice Liquidity Network (ILN) SDK. It covers all breaking changes, code updates, testing checklists, and rollback instructions.
+This guide details the steps required to upgrade your application between
+versions of the stable **`@iln/sdk`** package. This migration guide covers
+the current stable package only. Every code example below was checked against
+the latest release and is accurate for that package.
 
-> For migrating between `@iln/sdk` (`sdk/`) and `@iln/sdk-next` (`packages/sdk/`), see the [SDK vs SDK-next Migration Guide](sdk-next-migration.md).
+> **Note:** `@iln/sdk-next` is a separate experimental package with a different API surface. For migrating between `@iln/sdk` and `@iln/sdk-next`, see the [SDK vs SDK-next Migration Guide](sdk-next-migration.md).
+
+> **Compatibility:** See [SDK Compatibility Matrix](SDK_COMPATIBILITY_MATRIX.md) for supported dependency versions.
+
+### Package name: `@invoice-liquidity/sdk` → `@iln/sdk` <!-- sdk-name-check: allow-legacy -->
+
+Older docs and examples called this package `@invoice-liquidity/sdk`. <!-- sdk-name-check: allow-legacy -->
+The package in `sdk/` has always been named **`@iln/sdk`**, and that is the
+only name this repository releases. The exports are the same, so migrating
+means changing the specifier and nothing else:
+
+```diff
+- "@invoice-liquidity/sdk": "^0.1.0"      // sdk-name-check: allow-legacy
++ "@iln/sdk": "^0.1.0"
+```
+
+```diff
+- import { ILNSdk, ILN_TESTNET } from "@invoice-liquidity/sdk"; // sdk-name-check: allow-legacy
++ import { ILNSdk, ILN_TESTNET } from "@iln/sdk";
+```
+
+Also update any `pnpm --filter`, bundler `external`/`alias`, or
+`paths` entries that use the old name. A filter on the old name matches no
+package and pnpm still exits 0, so the command does nothing and reports
+success. `@iln/react` declares `@iln/sdk` (`^0.1.0`) as a **peer**
+dependency: install it alongside `@iln/react` in your app.
+
+CI enforces the canonical names with `scripts/check-sdk-package-names.mjs`.
+See [runbooks/sdk-package-names.md](runbooks/sdk-package-names.md).
+
+## Deprecated SDK surface
+
+Deprecated entry points keep working, and now tell you so at runtime.
+
+| Deprecated | Use instead | Removed in | Warning code |
+|:---|:---|:---|:---|
+| `@iln/sdk/legacy` (compatibility shim) | `@iln/sdk` | `1.0.0` | `ILN_SDK_DEPRECATED_LEGACY_IMPORT` |
+
+The shim re-exports the same public API, so migrating is a specifier change:
+
+```diff
+- import { ILNSdk, ILN_TESTNET } from "@iln/sdk/legacy";
++ import { ILNSdk, ILN_TESTNET } from "@iln/sdk";
+```
+
+**What you will see.** The first time a process loads `@iln/sdk/legacy`, Node
+prints a `DeprecationWarning` to stderr (and emits `process.on('warning')`):
+
+```text
+(node:1234) [ILN_SDK_DEPRECATED_LEGACY_IMPORT] DeprecationWarning: [@iln/sdk] the '@iln/sdk/legacy' import path is deprecated and will be removed in @iln/sdk 1.0.0. Migrate: import from '@iln/sdk'. ...
+```
+
+- It is emitted **once per process**; restarting the service emits it again.
+  Search your logs for the warning code to find every service still on the shim.
+- Where `process.emitWarning` does not exist (browsers, React Native) the same
+  message is written with `console.warn`.
+- `--no-deprecation` and `NODE_NO_WARNINGS=1` silence Node warnings. To silence
+  only this SDK's migration warnings, set `ILN_SDK_SUPPRESS_DEPRECATION_WARNINGS=1`.
+- The warning never throws and never changes what the import returns.
+- `@iln/sdk` declares `sideEffects` for the shim's bundles so a bundler keeps
+  the warning; the canonical `@iln/sdk` entry stays tree-shakeable.
+
+CI enforces that every notice is wired, tested and documented with
+`scripts/check-sdk-deprecations.mjs`. See
+[runbooks/sdk-deprecations.md](runbooks/sdk-deprecations.md).
 
 ---
 

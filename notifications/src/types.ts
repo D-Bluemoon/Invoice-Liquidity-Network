@@ -6,31 +6,38 @@
  * contract, it must be added here as well.
  */
 export type InvoiceStatus =
-  | "Pending"
-  | "PartiallyFunded"
-  | "Funded"
-  | "Paid"
-  | "Defaulted"
-  | "Appealed"
-  | "Disputed"
-  | "Expired"
-  | "Cancelled";
-export type ILNEventType = "submitted" | "funded" | "paid" | "defaulted";
+  | 'Pending'
+  | 'PartiallyFunded'
+  | 'Funded'
+  | 'Paid'
+  | 'Defaulted'
+  | 'Appealed'
+  | 'Disputed'
+  | 'Expired'
+  | 'Cancelled';
+export type ILNEventType = 'submitted' | 'funded' | 'paid' | 'defaulted' | 'disputed';
 
+/**
+ * `invoice_paid` is retained for existing subscriptions; `payment_received`
+ * is the canonical trigger emitted for paid events (issue #476).
+ */
 export type NotificationTrigger =
-  | "invoice_funded"
-  | "invoice_paid"
-  | "invoice_defaulted"
-  | "invoice_due_soon"
-  | "invoice_overdue";
+  | 'invoice_submitted'
+  | 'invoice_funded'
+  | 'payment_received'
+  | 'invoice_paid'
+  | 'invoice_defaulted'
+  | 'dispute_opened'
+  | 'invoice_due_soon'
+  | 'invoice_overdue';
 
-export type SubscriptionChannel = "email" | "webhook" | "sms" | "websocket";
+export type SubscriptionChannel = 'email' | 'webhook' | 'sms' | 'websocket';
 
 /** Roles used in the service layer (service.ts / NotificationService). */
-export type ActorRole = "freelancer" | "lp" | "payer";
+export type ActorRole = 'freelancer' | 'lp' | 'payer';
 
 /** Webhook health status tracked per subscription. */
-export type WebhookStatus = "active" | "failed" | "disabled";
+export type WebhookStatus = 'active' | 'failed' | 'disabled';
 
 /**
  * A normalised invoice event emitted by the contract poller and consumed by
@@ -51,7 +58,7 @@ export interface InvoiceEvent {
 /** Result returned by the service after attempting delivery to one subscriber. */
 export interface DeliveryResult {
   success: boolean;
-  channel: "email" | "webhook";
+  channel: 'email' | 'webhook';
   subscriptionId: string;
 }
 
@@ -63,7 +70,7 @@ export interface Subscription {
   id: string;
   address: string;
   role: ActorRole;
-  channel: "email" | "webhook";
+  channel: 'email' | 'webhook';
   email?: string;
   webhookUrl?: string;
   webhookStatus: WebhookStatus;
@@ -92,16 +99,6 @@ export interface Invoice {
   updated_at: number;
 }
 
-export interface LegacySubscription {
-  id: number;
-  stellar_address: string;
-  channel: SubscriptionChannel;
-  destination: string;
-  triggers: NotificationTrigger[];
-  created_at: number;
-  webhook_secret?: string;
-}
-
 export interface WebhookDeliveryLog {
   id: number;
   subscription_id: number;
@@ -109,7 +106,7 @@ export interface WebhookDeliveryLog {
   trigger: NotificationTrigger;
   invoice_id: number;
   recipient_address: string;
-  status: "pending" | "success" | "failed";
+  status: 'pending' | 'success' | 'failed';
   attempts: number;
   response_status: number | null;
   error: string | null;
@@ -123,7 +120,7 @@ export interface NotificationPayload {
   recipientAddress: string;
   subject: string;
   message: string;
-  actor: "freelancer" | "lp" | "payer";
+  actor: 'freelancer' | 'lp' | 'payer';
   eventId?: string;
   eventType?: ILNEventType;
 }
@@ -135,16 +132,16 @@ export interface WebSocketClient {
   subscribedAddresses: Set<string>;
   lastHeartbeat: number;
   isAlive: boolean;
+  sessionId?: string;
+  lastEventTimestamp?: number;
+  sentEventIds?: Set<string>;
 }
 
 export interface WebSocketMessage {
-  type: "subscribe" | "unsubscribe" | "event" | "heartbeat" | "error";
+  type: 'subscribe' | 'unsubscribe' | 'event' | 'heartbeat' | 'error' | 'reconnect' | 'replay_complete';
   payload?: unknown;
   address?: string;
   timestamp?: number;
-}
-
-export interface WebSocketSubscription {
-  address: string;
-  triggers?: NotificationTrigger[];
+  sessionId?: string;
+  lastEventTimestamp?: number;
 }

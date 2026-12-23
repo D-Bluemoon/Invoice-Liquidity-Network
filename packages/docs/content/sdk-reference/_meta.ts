@@ -1,8 +1,9 @@
-import generatedMeta from './generated/_meta'
+import generatedMeta from './generated/_meta';
 
 export default {
   installation: 'Installation',
   'api-reference': 'API Reference',
-  'error-handling': 'Error Handling',
+  'migration-guide': 'Migration Guide',
+  'e2e-testing': 'End-to-End Testing',
   ...generatedMeta,
-}
+};

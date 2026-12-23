@@ -12,10 +12,12 @@
  *   scheduler.stop();
  */
 
-import type { InvoiceEvent } from "./types";
-import type { NotificationFrequency } from "./preferences";
-import { renderDigestEmail, buildDigestSubject } from "./templates/digest.template";
-import type { DigestItem } from "./templates/digest.template";
+import type { InvoiceEvent } from './types';
+import type { NotificationFrequency } from './preferences';
+import { renderDigestEmail, buildDigestSubject } from './templates/digest.template';
+import type { DigestItem } from './templates/digest.template';
+import { InvalidRecipientError, validateEmailRecipient } from './recipient';
+import { SqliteDigestReconciler } from './digest-reconciliation';
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -26,7 +28,7 @@ export interface DigestEmailSender {
 export interface DigestUserConfig {
   stellarAddress: string;
   email: string;
-  frequency: "daily" | "weekly";
+  frequency: 'daily' | 'weekly';
   /** Preferred UTC hour (0–23) to send the digest. Default 8 (08:00 UTC). */
   sendHour?: number;
   /** Preferred day of week for weekly digests: 0=Sun … 6=Sat. Default 1=Mon. */
@@ -46,10 +48,68 @@ export interface DigestSendResult {
   sentAt: number;
 }
 
+/**
+ * Durable source of truth a digest is checked against before it is sent
+ * (#1282). Implemented by SqliteDigestReconciler in digest-reconciliation.ts.
+ */
+export interface DigestReconciler {
+  recordRegistration(config: DigestUserConfig, nowMs: number): void;
+  recordBuffered(stellarAddress: string, item: DigestItem, nowMs: number): void;
+  /** Persisted registrations, watermarks and pending items, used after a restart. */
+  loadRegistrations(): Array<{
+    config: DigestUserConfig;
+    lastFlushedAt: number;
+    items: DigestItem[];
+  }>;
+  reconcile(stellarAddress: string, items: DigestItem[], nowMs: number): DigestItem[];
+  recordFlush(stellarAddress: string, items: DigestItem[], nowMs: number): void;
+}
+
+export interface DigestSchedulerOptions {
+  reconciler?: DigestReconciler;
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+/**
+ * Deduplicate digest items to eliminate duplicate events and replay overlap (#1464).
+ */
+export function deduplicateDigestItems(items: DigestItem[]): DigestItem[] {
+  const seenKeys = new Set<string>();
+  const deduplicated: DigestItem[] = [];
+
+  for (const item of items) {
+    const key = item.eventId
+      ? `event:${item.eventId}`
+      : `invoice:${item.invoiceId}:${item.eventType}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      deduplicated.push(item);
+    }
+  }
+
+  return deduplicated;
+}
+
+/**
+ * Group digest items by invoice id for structured digest compilation and reporting (#1464).
+ */
+export function groupDigestItemsByInvoice(items: DigestItem[]): Map<number, DigestItem[]> {
+  const groups = new Map<number, DigestItem[]>();
+  const uniqueItems = deduplicateDigestItems(items);
+
+  for (const item of uniqueItems) {
+    const list = groups.get(item.invoiceId) ?? [];
+    list.push(item);
+    groups.set(item.invoiceId, list);
+  }
+
+  return groups;
+}
 
 function eventToDigestItem(event: InvoiceEvent): DigestItem {
   return {
+    eventId: event.eventId,
     invoiceId: event.invoiceId,
     eventType: event.type,
     amount: event.amount,
@@ -60,8 +120,8 @@ function eventToDigestItem(event: InvoiceEvent): DigestItem {
   };
 }
 
-function periodLabel(frequency: "daily" | "weekly", now: Date): string {
-  if (frequency === "daily") {
+function periodLabel(frequency: 'daily' | 'weekly', now: Date): string {
+  if (frequency === 'daily') {
     return now.toUTCString().slice(0, 16);
   }
   const weekStart = new Date(now);
@@ -76,7 +136,7 @@ function isDueNow(buffer: DigestBuffer, nowMs: number): boolean {
   const now = new Date(nowMs);
   const sendHour = config.sendHour ?? 8;
 
-  if (config.frequency === "daily") {
+  if (config.frequency === 'daily') {
     const msSinceFlush = nowMs - lastFlushedAt;
     // At least 20 h since last flush and it is the configured send hour
     return msSinceFlush >= 20 * 3600_000 && now.getUTCHours() === sendHour;
@@ -100,19 +160,47 @@ export class DigestScheduler {
 
   /** How often to check whether any digest is due (default: every minute). */
   private readonly tickMs: number;
+  private readonly reconciler?: DigestReconciler;
 
   constructor(
     private readonly emailSender: DigestEmailSender,
     tickMs = 60_000,
+    options: DigestSchedulerOptions = {}
   ) {
     this.tickMs = tickMs;
+    this.reconciler = options.reconciler;
+  }
+
+  /**
+   * Re-register users persisted by the reconciler so digests keep flushing
+   * after a restart, together with the items they had pending.
+   */
+  restore(): number {
+    if (!this.reconciler) return 0;
+    const registrations = this.reconciler.loadRegistrations();
+    for (const { config, lastFlushedAt, items } of registrations) {
+      if (this.buffers.has(config.stellarAddress)) continue;
+      this.buffers.set(config.stellarAddress, { config, items, lastFlushedAt });
+    }
+    return registrations.length;
   }
 
   /**
    * Register a user for digest delivery. Safe to call multiple times —
    * subsequent calls update the config without clearing the pending buffer.
+   *
+   * Issue #1279: `config.email` must pass {@link validateEmailRecipient}
+   * before anything is buffered for it. An invalid mailbox — including a
+   * Stellar wallet address (#1278) — throws {@link InvalidRecipientError} and
+   * leaves any existing registration untouched, so a bad update can never
+   * redirect an already-buffered digest.
    */
   register(config: DigestUserConfig): void {
+    const validation = validateEmailRecipient(config.email);
+    if (!validation.valid) {
+      throw new InvalidRecipientError(validation.reason, 'email');
+    }
+    this.reconciler?.recordRegistration(config, Date.now());
     const existing = this.buffers.get(config.stellarAddress);
     if (existing) {
       existing.config = config;
@@ -134,12 +222,23 @@ export class DigestScheduler {
 
   /**
    * Add an event to the digest buffer for a given address.
-   * Silently ignored if the address has no digest registration.
+   * Silently ignored if the address has no digest registration, and for an
+   * event id that is already buffered (replayed events / repeated scheduler
+   * passes must not duplicate digest lines).
    */
   buffer(stellarAddress: string, event: InvoiceEvent): void {
     const buf = this.buffers.get(stellarAddress);
     if (!buf) return;
-    buf.items.push(eventToDigestItem(event));
+    const isDuplicate = buf.items.some((item) => {
+      if (event.eventId && item.eventId) {
+        return item.eventId === event.eventId;
+      }
+      return item.invoiceId === event.invoiceId && item.eventType === event.type;
+    });
+    if (isDuplicate) return;
+    const item = eventToDigestItem(event);
+    this.reconciler?.recordBuffered(stellarAddress, item, Date.now());
+    buf.items.push(item);
   }
 
   /**
@@ -149,7 +248,7 @@ export class DigestScheduler {
     if (this.timer) return;
     this.timer = setInterval(() => {
       this.tick(Date.now()).catch((err) => {
-        console.error("[digest] Tick error:", err);
+        console.error('[digest] Tick error:', err);
       });
     }, this.tickMs);
   }
@@ -185,8 +284,14 @@ export class DigestScheduler {
     const buf = this.buffers.get(stellarAddress);
     if (!buf) return null;
 
-    const { config, items } = buf;
+    const { config } = buf;
     const now = new Date(nowMs);
+
+    // Reconciliation errors propagate: the buffer is kept and nothing is sent,
+    // so an unavailable event store can never produce an unverified digest.
+    const items = this.reconciler
+      ? this.reconciler.reconcile(stellarAddress, buf.items, nowMs)
+      : buf.items;
 
     const subject = buildDigestSubject({ frequency: config.frequency, items });
     const html = renderDigestEmail({
@@ -208,6 +313,16 @@ export class DigestScheduler {
     buf.items = [];
     buf.lastFlushedAt = nowMs;
 
+    if (this.reconciler) {
+      try {
+        this.reconciler.recordFlush(stellarAddress, items, nowMs);
+      } catch (err) {
+        // The email is already out; the next reconcile may re-include these
+        // items (at-least-once) rather than silently dropping them.
+        console.error(`[digest] Failed to record flush for ${stellarAddress}:`, err);
+      }
+    }
+
     return { stellarAddress, itemCount: items.length, sentAt: nowMs };
   }
 
@@ -225,14 +340,20 @@ export class DigestScheduler {
    * Convenience: determine whether a given NotificationFrequency should use
    * the digest scheduler (true) or immediate delivery (false).
    */
-  static isDigestFrequency(frequency: NotificationFrequency): frequency is "daily" | "weekly" {
-    return frequency === "daily" || frequency === "weekly";
+  static isDigestFrequency(frequency: NotificationFrequency): frequency is 'daily' | 'weekly' {
+    return frequency === 'daily' || frequency === 'weekly';
   }
 }
 
-export const digestScheduler = new DigestScheduler({
-  async send(to, subject, html) {
-    // Replace with your real Resend/email sender in index.ts startup
-    console.warn(`[digest] No email sender configured — would send to ${to}: ${subject} (${html.length} chars)`);
+export const digestScheduler = new DigestScheduler(
+  {
+    async send(to, subject, html) {
+      // Replace with your real Resend/email sender in index.ts startup
+      console.warn(
+        `[digest] No email sender configured — would send to ${to}: ${subject} (${html.length} chars)`
+      );
+    },
   },
-});
+  60_000,
+  { reconciler: new SqliteDigestReconciler() }
+);

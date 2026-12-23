@@ -26,7 +26,7 @@ export class ILNError extends Error {
       context?: Record<string, unknown>;
       retryable?: boolean;
       cause?: unknown;
-    },
+    }
   ) {
     super(message);
     Object.setPrototypeOf(this, new.target.prototype);
@@ -62,7 +62,7 @@ export class InvalidDiscountRateError extends ILNError {
         docsUrl: withDocs('INVALID_DISCOUNT_RATE'),
         context,
         retryable: false,
-      },
+      }
     );
     Object.setPrototypeOf(this, new.target.prototype);
   }
@@ -81,7 +81,7 @@ export class TokenMismatchError extends ILNError {
         docsUrl: withDocs('TOKEN_MISMATCH'),
         context,
         retryable: false,
-      },
+      }
     );
     Object.setPrototypeOf(this, new.target.prototype);
   }
@@ -100,7 +100,7 @@ export class PayerReputationTooLowError extends ILNError {
         docsUrl: withDocs('PAYER_REPUTATION_TOO_LOW'),
         context,
         retryable: false,
-      },
+      }
     );
     Object.setPrototypeOf(this, new.target.prototype);
   }
@@ -113,7 +113,7 @@ export class InsufficientBalanceError extends ILNError {
   constructor(
     message = 'Insufficient balance to complete the transaction.',
     remediation = 'Ensure the account has enough funds (including transaction fees) before retrying. If you are on testnet, fund the account and re-submit.',
-    context?: Record<string, unknown>,
+    context?: Record<string, unknown>
   ) {
     super(message, 'INSUFFICIENT_BALANCE', remediation, {
       docsUrl: withDocs('INSUFFICIENT_BALANCE'),
@@ -131,7 +131,7 @@ export class NetworkError extends ILNError {
   constructor(
     message = 'Network request failed.',
     remediation = 'Failed to reach the configured Stellar RPC endpoint. Verify your `rpcUrl`, check connectivity, and ensure the RPC server is healthy.',
-    context?: Record<string, unknown>,
+    context?: Record<string, unknown>
   ) {
     super(message, 'NETWORK_ERROR', remediation, {
       docsUrl: withDocs('NETWORK_ERROR'),
@@ -149,7 +149,7 @@ export class TransactionFailedError extends ILNError {
   constructor(
     message = 'Transaction execution failed on-chain.',
     remediation = 'The contract rejected the transaction. Review simulation/tx failure reason, verify invoice state, and confirm fee/resource settings.',
-    context?: Record<string, unknown>,
+    context?: Record<string, unknown>
   ) {
     super(message, 'TRANSACTION_FAILED', remediation, {
       docsUrl: withDocs('TRANSACTION_FAILED'),
@@ -167,7 +167,7 @@ export class ValidationError extends ILNError {
   constructor(
     message = 'Validation failed.',
     remediation = 'Check provided input parameters. Use `Validators` to validate fields and inspect which constraint failed.',
-    context?: Record<string, unknown>,
+    context?: Record<string, unknown>
   ) {
     super(message, 'VALIDATION_ERROR', remediation, {
       docsUrl: withDocs('VALIDATION_ERROR'),
@@ -185,7 +185,7 @@ export class WalletNotConnectedError extends ILNError {
   constructor(
     message = 'Wallet is not connected.',
     remediation = 'A transaction signer is required for this state-changing operation. Provide a `signer` in the `ILNSdk` configuration or ensure wallet is connected.',
-    context?: Record<string, unknown>,
+    context?: Record<string, unknown>
   ) {
     super(message, 'WALLET_NOT_CONNECTED', remediation, {
       docsUrl: withDocs('WALLET_NOT_CONNECTED'),
@@ -212,7 +212,7 @@ export class GenericContractError extends ILNError {
           ...(context ?? {}),
         },
         retryable: false,
-      },
+      }
     );
     Object.setPrototypeOf(this, new.target.prototype);
   }
@@ -225,7 +225,7 @@ export class SimulationError extends ILNError {
   constructor(
     message = 'Transaction simulation failed.',
     remediation = 'The SDK could not simulate the transaction successfully. Review transaction parameters and ensure contract state is consistent before retrying.',
-    context?: Record<string, unknown>,
+    context?: Record<string, unknown>
   ) {
     super(message, 'SIMULATION_FAILED', remediation, {
       docsUrl: withDocs('SIMULATION_FAILED'),
@@ -233,6 +233,143 @@ export class SimulationError extends ILNError {
       retryable: false,
     });
     Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Thrown when the prepared transaction XDR differs from the simulated transaction,
+ * indicating the RPC node may have tampered with or forged the prepared XDR.
+ * This is a security safeguard against compromised RPC nodes per the trust model.
+ */
+export class SimulationPreparedXdrMismatchError extends ILNError {
+  constructor(
+    message = 'Prepared transaction differs from simulated transaction.',
+    remediation = 'The prepared XDR does not match the original simulated transaction. A compromised RPC node may be forging the prepared XDR. Verify your RPC endpoint integrity and consider using a different node.',
+    context?: Record<string, unknown>
+  ) {
+    super(message, 'SIMULATION_PREPARED_XDR_MISMATCH', remediation, {
+      docsUrl: withDocs('SIMULATION_PREPARED_XDR_MISMATCH'),
+      context,
+      retryable: false,
+    });
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Thrown when a contract or RPC response cannot be parsed into the expected shape (the deployed ABI may have drifted from the SDK).
+ */
+export class ContractResponseError extends ILNError {
+  constructor(
+    message = 'Contract response had an unexpected shape.',
+    remediation = 'Check that the SDK version matches the deployed contract (see docs/contract-abi-compatibility.md) and inspect `context` for the raw payload.',
+    context?: Record<string, unknown>
+  ) {
+    super(message, 'CONTRACT_RESPONSE_INVALID', remediation, {
+      docsUrl: withDocs('CONTRACT_RESPONSE_INVALID'),
+      context,
+      retryable: false,
+    });
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Thrown when a locally tracked resource (queued item, scheduled payment, plugin, metric, widget) does not exist.
+ */
+export class NotFoundError extends ILNError {
+  constructor(
+    message = 'Requested resource was not found.',
+    remediation = 'Verify the identifier and that the resource was created or registered before use.',
+    context?: Record<string, unknown>
+  ) {
+    super(message, 'NOT_FOUND', remediation, {
+      docsUrl: withDocs('NOT_FOUND'),
+      context,
+      retryable: false,
+    });
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Thrown when an operation is not allowed in the current state (queue full, already registered, wrong lifecycle status, network mismatch).
+ */
+export class InvalidStateError extends ILNError {
+  constructor(
+    message = 'Operation is not valid in the current state.',
+    remediation = 'Inspect the current state of the object and retry once the precondition is satisfied.',
+    context?: Record<string, unknown>
+  ) {
+    super(message, 'INVALID_STATE', remediation, {
+      docsUrl: withDocs('INVALID_STATE'),
+      context,
+      retryable: false,
+    });
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Thrown when a feature requires a platform capability (browser, deep links) that is not available.
+ */
+export class UnsupportedEnvironmentError extends ILNError {
+  constructor(
+    message = 'Feature is not supported in this environment.',
+    remediation = 'Run this code in a supported environment or provide a different signer/platform adapter.',
+    context?: Record<string, unknown>
+  ) {
+    super(message, 'UNSUPPORTED_ENVIRONMENT', remediation, {
+      docsUrl: withDocs('UNSUPPORTED_ENVIRONMENT'),
+      context,
+      retryable: false,
+    });
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Thrown when a signer fails, rejects, or returns no signed transaction.
+ */
+export class SigningFailedError extends ILNError {
+  constructor(
+    message = 'Transaction signing failed.',
+    remediation = 'Confirm the request in your wallet, make sure the wallet is unlocked on the right network, and retry.',
+    context?: Record<string, unknown>
+  ) {
+    super(message, 'SIGNING_FAILED', remediation, {
+      docsUrl: withDocs('SIGNING_FAILED'),
+      context,
+      retryable: false,
+    });
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Thrown when an SDK request exceeds its configured timeout (RPC timeout).
+ *
+ * @property operation - Name of the operation that timed out.
+ * @property timeoutMs - The timeout duration in milliseconds.
+ */
+export class TimeoutError extends ILNError {
+  readonly operation: string;
+  readonly timeoutMs: number;
+
+  constructor(operation: string, timeoutMs: number, context?: Record<string, unknown>) {
+    super(
+      `${operation} timed out after ${timeoutMs}ms.`,
+      'RPC_TIMEOUT',
+      'The request exceeded its timeout. Check RPC health, raise the timeout in `ILNSdkConfig.timeouts`, or retry.',
+      {
+        docsUrl: withDocs('RPC_TIMEOUT'),
+        context: { operation, timeoutMs, ...(context ?? {}) },
+        retryable: true,
+      }
+    );
+    Object.setPrototypeOf(this, new.target.prototype);
+    this.operation = operation;
+    this.timeoutMs = timeoutMs;
   }
 }
 
@@ -261,7 +398,10 @@ export function parseContractError(xdrError: unknown, signature?: string): ILNEr
     return new TokenMismatchError({ ...baseContext, matchedPattern: 'TokenMismatch' });
   }
   if (errorStr.includes('PayerReputationTooLow')) {
-    return new PayerReputationTooLowError({ ...baseContext, matchedPattern: 'PayerReputationTooLow' });
+    return new PayerReputationTooLowError({
+      ...baseContext,
+      matchedPattern: 'PayerReputationTooLow',
+    });
   }
 
   return new GenericContractError(errorStr, {
@@ -297,7 +437,7 @@ export function normalizeError(
         context: { name: err.name, stack: err.stack },
         cause: err,
         retryable: false,
-      },
+      }
     );
   }
 
@@ -315,7 +455,7 @@ export function normalizeError(
       context: { raw: err, rawStr },
       cause: err,
       retryable: false,
-    },
+    }
   );
 }
 

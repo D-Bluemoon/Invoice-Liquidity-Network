@@ -12,10 +12,6 @@ permissions:
   contents: write
   pull-requests: write
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   pnpm-cache:
     uses: ./.github/workflows/reusable-cache-pnpm.yml
@@ -23,7 +19,7 @@ jobs:
   sdk-api-docs:
     name: sdk-api-docs
     needs: [pnpm-cache]
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4

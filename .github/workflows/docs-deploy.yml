@@ -1,66 +1,64 @@
-﻿name: Deploy Documentation Site
+
+```yaml
+name: Deploy Docs
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - 'docs/**'
       - 'packages/docs/**'
       - '.github/workflows/docs-deploy.yml'
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'docs/**'
-      - 'packages/docs/**'
-      - '.github/workflows/docs-deploy.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'pages'
+  cancel-in-progress: false
 
 jobs:
-  deploy-docs:
+  build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/docs
+
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          
-      - name: Install Documentation Toolchain Dependencies
-        run: |
-          if [ -f "packages/docs/package.json" ]; then
-            cd packages/docs && npm install --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
+          cache: 'npm'
+          cache-dependency-path: packages/docs/package-lock.json
 
+      - name: Install dependencies
+        run: npm ci
 
-      - name: Audit Content Inventory and Consolidate Build Directories
-        run: |
-          echo "🔍 Auditing content completeness across inventory tracks..."
-          mkdir -p packages/docs/content/root-migrated
-          
-          # Copy remaining root docs into the canonical workspace target area to fix deployment gaps
-          if [ -d "docs" ] && [ "$(ls -A docs)" ]; then
-            echo "📦 Migrating legacy root docs contents into canonical build stream..."
-            cp -R docs/* packages/docs/content/root-migrated/
-          fi
+      - name: Build
+        run: npm run build
 
-      - name: Build Comprehensive Documentation Site
-        run: |
-          if [ -f "packages/docs/package.json" ]; then
-            npm run build --prefix packages/docs
-          --else
-            npm run build
-          fi
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
 
-      - name: Verify Completeness of Output Inventory Artifacts
-        run: |
-          echo "📊 Verifying final build asset distribution footprint..."
-          if [ ! -d "packages/docs/dist" ] && [ ! -d "packages/docs/.vuepress/dist" ] && [ ! -d "packages/docs/build" ] && [ ! -d "packages/docs/.next" ]; then
-            echo "❌ Error: Build output directory not detected. Pipeline incomplete."
-            exit 1
-          fi
-          echo "✅ Audit Complete: Unified documentation site generated successfully!"
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: packages/docs/dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

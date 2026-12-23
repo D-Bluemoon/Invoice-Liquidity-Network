@@ -33,7 +33,40 @@ describe('deriveAuctionRateState', () => {
 
     expect(state.currentDiscountBps).toBe(500);
     expect(state.nextIncrementAt).toBeNull();
+    expect(state.isExpired).toBe(false);
+  });
+
+  it.each([
+    [-50, 100],
+    [50, 100],
+    [800, 500],
+  ])('clamps a contract-provided discount of %i to %i', (discount, expected) => {
+    const state = deriveAuctionRateState(
+      { ...auctionInvoice, currentDiscountBps: discount } as any,
+      1_125
+    );
+
+    expect(state.currentDiscountBps).toBe(expected);
+  });
+
+  it.each(['Funded', 'Paid', 'Defaulted'])(
+    'does not mark an overdue %s invoice as expired',
+    (status) => {
+      const state = deriveAuctionRateState({ ...auctionInvoice, status } as any, 2_000);
+
+      expect(state.isExpired).toBe(false);
+      expect(state.isFunded).toBe(true);
+    }
+  );
+
+  it('marks an invoice expired according to its lifecycle status', () => {
+    const state = deriveAuctionRateState(
+      { ...auctionInvoice, status: 'Expired' } as any,
+      1_125
+    );
+
     expect(state.isExpired).toBe(true);
+    expect(state.isFunded).toBe(false);
   });
 });
 
@@ -45,7 +78,7 @@ describe('useAuctionRate', () => {
 
     const { result } = renderHook(
       () => useAuctionRate(42, { now: () => 1_125, pollIntervalMs: 60_000 }),
-      { wrapper: ({ children }) => <TestWrapper client={mockClient}>{children}</TestWrapper> },
+      { wrapper: ({ children }) => <TestWrapper client={mockClient}>{children}</TestWrapper> }
     );
 
     await waitFor(() => expect(result.current.currentDiscountBps).toBe(200));
@@ -58,12 +91,13 @@ describe('useAuctionRate', () => {
     });
 
     const { result } = renderHook(
-      () => useAuctionRate(42, {
-        initialInvoice: auctionInvoice as any,
-        now: () => 1_125,
-        pollIntervalMs: 60_000,
-      }),
-      { wrapper: ({ children }) => <TestWrapper client={mockClient}>{children}</TestWrapper> },
+      () =>
+        useAuctionRate(42, {
+          initialInvoice: auctionInvoice as any,
+          now: () => 1_125,
+          pollIntervalMs: 60_000,
+        }),
+      { wrapper: ({ children }) => <TestWrapper client={mockClient}>{children}</TestWrapper> }
     );
 
     await waitFor(() => expect(result.current.currentDiscountBps).toBe(375));

@@ -8,17 +8,9 @@ on:
     paths:
       - 'packages/sdk/**'
 
-# Least-privilege: read code to build the SDK and run browser compatibility tests.
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   browser-tests:
-    runs-on: namespace-profile-nursca
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: packages/sdk
@@ -26,14 +18,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup pnpm with store cache
-        uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: packages/sdk/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
 
       - name: Build browser bundle
-        run: pnpm run build:browser
+        run: npm run build:browser
 
       - name: Install Playwright browsers
-        run: pnpm exec playwright install --with-deps chromium firefox webkit
+        run: npx playwright install --with-deps chromium firefox webkit
 
       - name: Run browser compatibility tests
-        run: pnpm run test:browser
+        run: npm run test:browser
